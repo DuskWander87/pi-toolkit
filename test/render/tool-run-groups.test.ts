@@ -14,10 +14,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Text, stripTerminalSequences } from "@earendil-works/pi-tui";
 import extend, {
+	ACTIVITY_DELAY_MS,
 	TOOL_MARKER_COLOR,
 	ToolRunGroup,
 	ToolRunSummary,
 	applyThoughtLabel,
+	bashDescription,
 	clearReplayedThoughtLabels,
 	describeRun,
 	finishMessage,
@@ -26,6 +28,8 @@ import extend, {
 	installToolRunGroups,
 	isGroupable,
 	isSilentTurn,
+	markExecutionEnd,
+	markExecutionStart,
 	refreshToolRuns,
 	summarize,
 	thoughtLabel,
@@ -69,6 +73,11 @@ function finishedBash(id: string, command: string): ToolExecutionComponent {
 	return finish(bashRow(id, command));
 }
 
+/** 真实组件上 `toolName` / `toolCallId` / `args` 是私有字段，运行时都在；测试从这里按字段读。 */
+function asRow(row: ToolExecutionComponent): Parameters<typeof bashDescription>[0] {
+	return row as unknown as Parameters<typeof bashDescription>[0];
+}
+
 function plain(lines: readonly string[]): string[] {
 	return lines.map((line) => stripTerminalSequences(line));
 }
@@ -103,6 +112,155 @@ check("摘要带思考耗时时四舍五入到秒", () => {
 	assert.equal(describeRun(["bash", "bash"], 2400), "Thought for 2s, ran 2 bash commands");
 	assert.equal(describeRun(["bash", "bash"], 40), "Thought for 1s, ran 2 bash commands");
 	assert.equal(describeRun(["bash", "bash"]), "ran 2 bash commands");
+});
+
+check("执行中：bash 的 description 充当任务标题，结束后回到计数", () => {
+	const running = toolRow("bash", "c2", {
+		command: "rg -l clink",
+		description: "全仓检索 C 端指标名",
+	});
+	markExecutionStart("c2", Date.now() - ACTIVITY_DELAY_MS - 1);
+	const mode = fakeMode([finishedBash("c1", "ls"), running]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	let lines = plain(summariesOf(mode)[0]!.render(WIDTH));
+	assert.equal(lines[1]!.trimStart(), "running 全仓检索 C 端指标名", "有描述时用描述代替工具计数");
+	assert.ok(
+		lines[2]!.trimStart().startsWith('└ bash command="rg -l clink"'),
+		`子行仍是那条调用：${lines[2]}`,
+	);
+
+	finish(running);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+	lines = plain(summariesOf(mode)[0]!.render(WIDTH));
+	assert.equal(lines[1]!.trimStart(), "ran 2 bash commands", "结束后回到计数文案");
+});
+
+check("执行中：没有可用的 description 时退回计数，多行只取第一行", () => {
+	const cases: Array<[Record<string, unknown>, string]> = [
+		[{ command: "ls" }, "running 1 bash command"],
+		[{ command: "ls", description: "   " }, "running 1 bash command"],
+		[{ command: "ls", description: 42 }, "running 1 bash command"],
+		[{ command: "ls", description: "看目录\n第二条" }, "running 看目录"],
+	];
+	for (const [args, expected] of cases) {
+		const mode = fakeMode([toolRow("bash", "c1", args)]);
+		markExecutionStart("c1", Date.now() - ACTIVITY_DELAY_MS - 1);
+		groupToolRuns(mode);
+		groupSilentTurns(mode);
+		assert.equal(
+			plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
+			expected,
+			`${JSON.stringify(args)} 应显示 ${expected}`,
+		);
+	}
+});
+
+check("执行中：只有正在跑的那条调用能提供标题", () => {
+	const finished = toolRow("bash", "c1", { command: "ls", description: "看目录" });
+	markExecutionStart("c1", Date.now() - ACTIVITY_DELAY_MS - 1);
+	finish(finished);
+	const mode = fakeMode([
+		finished,
+		toolRow("read", "c2", { path: "src/app.ts", description: "读入口文件" }),
+	]);
+	markExecutionStart("c2", Date.now() - ACTIVITY_DELAY_MS - 1);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	assert.equal(
+		plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
+		"running 1 bash command, 1 read call",
+		"标题只来自正在执行的 bash",
+	);
+});
+
+check("执行中：多条并发时摘要行回到聚合计数，与 └ 子行指向同一批调用", () => {
+	const mode = fakeMode([
+		toolRow("read", "c1", { path: "src/app.ts" }),
+		toolRow("bash", "c2", { command: "rg -l clink", description: "全仓检索指标名" }),
+	]);
+	markExecutionStart("c1", Date.now() - ACTIVITY_DELAY_MS - 1);
+	markExecutionStart("c2", Date.now() - ACTIVITY_DELAY_MS - 1);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	const lines = plain(summariesOf(mode)[0]!.render(WIDTH));
+	assert.equal(
+		lines[1]!.trimStart(),
+		"running 1 read call, 1 bash command",
+		"描述只能代表其中一条，多条并发时不给单条标题",
+	);
+	assert.ok(
+		lines[2]!.trimStart().startsWith('└ read path="src/app.ts"'),
+		`子行仍是先发起的那条，摘要行不另指一条：${lines[2]}`,
+	);
+});
+
+check("执行中：两条 bash 同时跑也不给单条描述", () => {
+	const mode = fakeMode([
+		toolRow("bash", "c1", { command: "ls", description: "看目录" }),
+		toolRow("bash", "c2", { command: "rg -l clink", description: "全仓检索指标名" }),
+	]);
+	markExecutionStart("c1", Date.now() - ACTIVITY_DELAY_MS - 1);
+	markExecutionStart("c2", Date.now() - ACTIVITY_DELAY_MS - 1);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "running 2 bash commands");
+});
+
+check("执行中：edit 自己逐条渲染，不算并发，bash 仍用描述", () => {
+	const mode = fakeMode([
+		toolRow("edit", "c1", { path: "src/app.ts" }),
+		toolRow("bash", "c2", { command: "npm test", description: "跑一遍测试" }),
+	]);
+	markExecutionStart("c2", Date.now() - ACTIVITY_DELAY_MS - 1);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "running 跑一遍测试");
+});
+
+check("展示阈值：正好到 ACTIVITY_DELAY_MS 才启用描述", () => {
+	const row = { toolName: "bash", toolCallId: "edge", args: { description: "看目录" } };
+	markExecutionStart("edge", 10_000);
+
+	assert.equal(bashDescription(row, 10_000 + ACTIVITY_DELAY_MS - 1), undefined, "差 1ms 不算慢");
+	assert.equal(bashDescription(row, 10_000 + ACTIVITY_DELAY_MS), "看目录", "到点即显示");
+	markExecutionEnd("edge");
+	assert.equal(bashDescription(row, 10_000 + ACTIVITY_DELAY_MS), undefined, "结束后的记录已清掉");
+});
+
+check("执行中：未超过展示阈值的调用不用描述", () => {
+	const quick = toolRow("bash", "c1", { command: "ls", description: "看目录" });
+	markExecutionStart("c1", Date.now() - 100);
+	const mode = fakeMode([quick]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	assert.equal(
+		plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
+		"running 1 bash command",
+		"短命令只留计数，不换整句描述",
+	);
+});
+
+check("执行结束后清掉开始时间，不把标题带进后续渲染", () => {
+	const running = toolRow("bash", "c1", { command: "npm test", description: "跑测试" });
+	markExecutionStart("c1", Date.now() - ACTIVITY_DELAY_MS - 1);
+	const mode = fakeMode([running]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "running 跑测试");
+
+	finish(running);
+	markExecutionEnd("c1");
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "ran 1 bash command");
 });
 
 check("相邻工具行合并为一个聚合组件", () => {
@@ -1938,6 +2096,44 @@ check("只含空白的首个正文片段不算正文出现，后到的正文仍�
 	const children = mode.chatContainer.children;
 	assert.equal(children.length, 2, "正文到达后把它从摘要里拆出来");
 	assert.equal(children[0], streaming, "正文渲染在摘要之前");
+});
+
+check("执行中：开始时间由事件记录，结束事件清掉", async () => {
+	let row: ToolExecutionComponent | undefined;
+	const createRow = (event: { type?: string; [key: string]: unknown }) => {
+		if (event.type !== "tool_execution_start") return undefined;
+		row = toolRow("bash", String(event.toolCallId), { command: "rg -l clink", description: "全仓检索指标名" });
+		return row;
+	};
+	const mode = fakeMode([]);
+	await dispatchEvents(
+		mode,
+		[
+			{
+				type: "tool_execution_start",
+				toolCallId: "e1",
+				toolName: "bash",
+				args: { command: "rg -l clink", description: "全仓检索指标名" },
+			},
+		],
+		createRow,
+	);
+	assert.equal(
+		bashDescription(asRow(row!), Date.now() + ACTIVITY_DELAY_MS),
+		"全仓检索指标名",
+		"wrapper 在 tool_execution_start 记下了开始时间",
+	);
+
+	// 摘要行读的是同一份记录：把开始时间提到阈值之前，验证渲染路径。
+	markExecutionStart("e1", Date.now() - ACTIVITY_DELAY_MS - 1);
+	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "running 全仓检索指标名");
+
+	await dispatchEvents(mode, [{ type: "tool_execution_end", toolCallId: "e1", toolName: "bash", result: {} }], createRow);
+	assert.equal(
+		bashDescription(asRow(row!), Date.now() + ACTIVITY_DELAY_MS),
+		undefined,
+		"tool_execution_end 清掉了开始时间",
+	);
 });
 
 finishSuite();

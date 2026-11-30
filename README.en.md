@@ -40,6 +40,7 @@ This screen layers three rendering extensions: `minimal-tools`, `message-marks`,
 
 | Extension | What it does |
 |---|---|
+| [bash-description](extensions/agent/bash-description/README.md) | Adds a description parameter to `bash`; the summary line shows the running task |
 | [skill-tool](extensions/agent/skill-tool/README.md) | Turns skill loading into a dedicated tool, with the catalog in its description |
 | [subagent](extensions/agent/subagent/README.md) | Hands research work to a subagent in its own context; only the conclusion comes back |
 

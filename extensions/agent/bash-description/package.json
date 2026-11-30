@@ -1,0 +1,20 @@
+{
+	"name": "pi-toolkit-bash-description",
+	"version": "0.1.0",
+	"description": "给 Pi 的 bash 工具加一个可选的 description 参数，供聚合行显示当前正在执行的任务",
+	"type": "module",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/DuskWander87/pi-toolkit.git",
+		"directory": "extensions/agent/bash-description"
+	},
+	"pi": {
+		"extensions": ["./index.ts"]
+	},
+	"files": ["index.ts"],
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*",
+		"typebox": "*"
+	}
+}

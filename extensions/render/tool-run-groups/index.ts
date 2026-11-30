@@ -60,15 +60,43 @@ const GUTTER_SPACES = " ".repeat(GUTTER);
 const SOLO_TOOLS = new Set(["edit", "write"]);
 /** 第一级至少两个连续工具行才收紧；单条调用由第二级摘要行折叠。 */
 const MIN_RUN = 2;
+/**
+ * 进行中标题的展示阈值：超过这个时长的调用才用描述代替计数。
+ *
+ * 密集的短命令下摘要行会不断换字，而一句话反复被整句替换比数字变化更吵；
+ * 短命令本来看不出在跑什么，描述也帮不上忙。阈值内的调用仍是 `running N bash commands`。
+ */
+export const ACTIVITY_DELAY_MS = 1500;
+
+/** 调用开始时间：`toolCallId` → 毫秒。`tool_execution_end` 时清理。 */
+const executionStartedAt = new Map<string, number>();
+
+/** 记录调用开始，供渲染时计算是否超过阈值。 */
+export function markExecutionStart(toolCallId: string, at: number = Date.now()): void {
+	executionStartedAt.set(toolCallId, at);
+}
+
+/** 调用结束：记录不再需要，也不让旧时间戳误伤复用的 id。 */
+export function markExecutionEnd(toolCallId: string): void {
+	executionStartedAt.delete(toolCallId);
+}
+
 /** 摘要子行行首圆点的绿色：与 `message-marks` 的工具圆点同色，两个扩展可单独安装，各自持有。 */
 export const TOOL_MARKER_COLOR: Color = { kind: "rgb", r: 78, g: 186, b: 101 };
 
 /** `session_start` 取得的主题代理：切换主题后仍然跟随。 */
 let activeTheme: Theme | undefined;
 
-/** 工具行暴露的内部状态，只读取。 */
-interface ToolRow extends Component {
+/** 判断标题可用与否只需要这几项：工具名、调用 id 与参数，都不依赖组件本身。 */
+interface ActivitySource {
 	toolName?: string;
+	toolCallId?: string;
+	/** 工具调用的参数：`bash` 的 `description` 由此读到。 */
+	args?: { description?: unknown };
+}
+
+/** 工具行暴露的内部状态，只读取。 */
+interface ToolRow extends Component, ActivitySource {
 	isPartial?: boolean;
 	result?: { isError?: boolean };
 	setExpanded?(expanded: boolean): void;
@@ -134,14 +162,41 @@ function seconds(thoughtMs: number): number {
 	return Math.max(1, Math.round(thoughtMs / 1000));
 }
 
-/** 收起态的完整摘要：`Thought for 2s, ran 3 bash commands`；执行中用 `running`。 */
+/**
+ * 收起态的完整摘要：`Thought for 2s, ran 3 bash commands`；执行中用 `running`。
+ *
+ * 执行时的 `activity` 来自正在跑的那条 bash 自带的 `description`（`bash-description`
+ * 扩展提供），且只在该调用已持续达到 `ACTIVITY_DELAY_MS`、并且是唯一一条执行中的
+ * 调用时使用：多条并发时描述只能代表其中一条，摘要行仍给聚合计数。
+ * 结束后没有 `activity`，回到工具计数。
+ */
 export function describeRun(
 	toolNames: readonly string[],
 	thoughtMs?: number,
 	running = false,
+	activity?: string,
 ): string {
 	const thought = thoughtMs === undefined ? "" : `Thought for ${seconds(thoughtMs)}s, `;
-	return `${thought}${running ? "running" : "ran"} ${summarize(toolNames)}`;
+	if (running) return `${thought}running ${activity ?? summarize(toolNames)}`;
+	return `${thought}ran ${summarize(toolNames)}`;
+}
+
+/**
+ * 正在执行的 bash 自带的意图描述；其他工具、空值与多行文本一律忽略。
+ *
+ * 调用持续不足 `ACTIVITY_DELAY_MS` 时同样忽略：短命令的标题只会在屏幕上闪一下。
+ * 没有开始时间的调用（历史回放、事件未捕获）也不显示。
+ *
+ * `now` 供用例卡阈值边界；正常渲染不传。
+ */
+export function bashDescription(row: ActivitySource, now: number = Date.now()): string | undefined {
+	if (String(row.toolName) !== "bash") return undefined;
+	const startedAt = row.toolCallId === undefined ? undefined : executionStartedAt.get(row.toolCallId);
+	if (startedAt === undefined || now - startedAt < ACTIVITY_DELAY_MS) return undefined;
+	const value = row.args?.description;
+	if (typeof value !== "string") return undefined;
+	const firstLine = value.split("\n")[0]?.trim() ?? "";
+	return firstLine === "" ? undefined : firstLine;
 }
 
 function isToolRow(value: unknown): value is ToolRow {
@@ -556,7 +611,8 @@ export class ToolRunSummary extends Container {
 		const names: string[] = [];
 		let thoughtMs = 0;
 		let failed = 0;
-		let running = false;
+		let running = 0;
+		let activity: string | undefined;
 		for (const child of this.children) {
 			if (child instanceof ToolRunGroup) {
 				// 组里只有已结束的调用（执行中的行不成组），进行时只可能来自散工具行。
@@ -567,14 +623,24 @@ export class ToolRunSummary extends Container {
 				if (isSoloRow(child)) continue;
 				names.push(String(child.toolName));
 				if (child.result?.isError) failed++;
-				running ||= child.isPartial === true;
+				if (child.isPartial === true) {
+					running++;
+					activity = bashDescription(child) ?? activity;
+				}
 			} else if (child instanceof AssistantMessageComponent) {
 				thoughtMs += this.thoughtMsFor(child) ?? 0;
 			}
 		}
 		if (this.extraThought) thoughtMs += this.thoughtMsFor(this.extraThought) ?? 0;
 		if (this.trailingThought) thoughtMs += this.thoughtMsFor(this.trailingThought) ?? 0;
-		const text = describeRun(names, thoughtMs > 0 ? thoughtMs : undefined, running);
+		// 描述要能代表整段正在进行的事，只有一条调用在跑时才成立。多条并发时摘要行仍给聚合计数，
+		// 与下面那条 `└` 子行（取第一个执行中的调用）指向同一批调用，不会一行说 A、一行显示 B。
+		const text = describeRun(
+			names,
+			thoughtMs > 0 ? thoughtMs : undefined,
+			running > 0,
+			running === 1 ? activity : undefined,
+		);
 		return styledSummaryLine(text, failed, width, this.themeSource());
 	}
 }
@@ -950,6 +1016,12 @@ export function installToolRunGroups(): boolean {
 		if (type === "message_start") {
 			streaming.toolCalls.clear();
 			streaming.sawText = false;
+		}
+		// 先记时间：摘要行靠它判断这条调用是否已慢到值得显示描述。
+		const toolCallId = (event as { toolCallId?: unknown } | undefined)?.toolCallId;
+		if (typeof toolCallId === "string") {
+			if (type === "tool_execution_start") markExecutionStart(toolCallId);
+			else if (type === "tool_execution_end") markExecutionEnd(toolCallId);
 		}
 		await handleEvent.call(this, event);
 		finishMessage(this, event);
