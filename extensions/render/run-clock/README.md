@@ -46,7 +46,7 @@ pi -e ./pi-toolkit/extensions/render/run-clock        # 只试用一次，不写
 pi remove ./pi-toolkit/extensions/render/run-clock    # 卸载
 ```
 
-在 clone 的上级目录执行，已经有仓库时跳过 `git clone`。更新时在 clone 目录执行 `git pull`，然后在 Pi 中 `/reload`。装齐全部扩展见[根 README](../../../README.md#快速开始)。
+在 clone 的上级目录执行；已克隆过仓库时无需重复 `git clone`。更新时在 clone 目录执行 `git pull`，随后在 Pi 中执行 `/reload`。全部扩展的安装方式见[根 README](../../../README.md#快速开始)。
 
 ## 用法
 
@@ -76,7 +76,7 @@ pi remove ./pi-toolkit/extensions/render/run-clock    # 卸载
 ### 已知问题
 
 - 请求结束后计时行消失，历史回放里没有这段耗时、用量与思考
-- token 数在每条助手消息结束时才更新：流式正文期间数字不动，一轮回复结束或转入下一次工具调用时跳一次；Pi 的流式事件不带可靠的实时用量
+- token 数在每条助手消息结束时更新：流式正文期间数字不动，一轮回复结束或转入下一次工具调用时跳一次；Pi 的流式事件不带可靠的实时用量
 - 动画按 120ms 一节重绘，一个请求期间约每秒 8 次 `setWidget`；同一节内文案与字形都没变时跳过重绘
 - 思考耗时与整段耗时用同一套换算，不足一秒记作一秒；思考块之间的间隙不计入任何一格
 - Pi 默认 working 行里的中断提示（`esc to interrupt`）请求期间不再显示；中断键仍可用

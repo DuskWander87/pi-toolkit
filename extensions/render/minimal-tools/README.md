@@ -42,7 +42,7 @@
 
 ### 执行中
 
-调用行始终可见。`bash` 的部分结果不参与渲染，展开后才看得到完整输出。
+调用行始终可见。`bash` 的部分结果不参与渲染，展开后方可见完整输出。
 
 ### 收起
 
@@ -76,7 +76,7 @@
 ### write
 
 - 调用行：`write <path>`
-- 预览默认最多 10 行，每行以 `+ ` 起头；超出显示截断提示；超宽行与 `edit` 一样折行
+- 预览默认最多 10 行，每行以 `+ ` 开头；超出显示截断提示；超宽行与 `edit` 一样折行
 - 块尾给写入行数
 
 ### 其他工具
@@ -101,7 +101,7 @@ pi -e ./pi-toolkit/extensions/render/minimal-tools        # 只试用一次，�
 pi remove ./pi-toolkit/extensions/render/minimal-tools    # 卸载
 ```
 
-在 clone 的上级目录执行，已经有仓库时跳过 `git clone`。更新时在 clone 目录执行 `git pull`，然后在 Pi 中 `/reload`。装齐全部扩展见[根 README](../../../README.md#快速开始)。
+在 clone 的上级目录执行；已克隆过仓库时无需重复 `git clone`。更新时在 clone 目录执行 `git pull`，随后在 Pi 中执行 `/reload`。全部扩展的安装方式见[根 README](../../../README.md#快速开始)。
 
 ## 用法
 

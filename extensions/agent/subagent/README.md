@@ -121,7 +121,7 @@ omitContext: true
 
 `codemode` 也在继承范围内，但它绕不过上面的排除：被 `--exclude-tools` 移除的工具不会进入 `codemode` 脚本的 `ALL_TOOLS`。
 
-边界一句话：`bash` 照样能改文件（`> f`、`sed -i`），MCP 工具也不受名单约束。pi 只在名单为空或出现 `mcp__*` 时才筛 MCP，而这里只写工具名，所以带写入或联网的 MCP 工具照常可用。这是**约定不是沙箱**，事后用 `git status` 校验。
+边界说明：`bash` 同样可以修改文件（`> f`、`sed -i`），MCP 工具也不受名单约束。pi 仅在名单为空或出现 `mcp__*` 时筛选 MCP，而这里只写工具名，因此带写入或联网能力的 MCP 工具照常可用。这是**约定，不是沙箱**，事后以 `git status` 校验。
 
 ### 委派的触发条件
 
@@ -149,7 +149,7 @@ pi -e ./pi-toolkit/extensions/agent/subagent        # 只试用一次，不写�
 pi remove ./pi-toolkit/extensions/agent/subagent    # 卸载
 ```
 
-在 clone 的上级目录执行，已经有仓库时跳过 `git clone`。更新时在 clone 目录执行 `git pull`，然后在 Pi 中 `/reload`。装齐全部扩展见[根 README](../../../README.md#快速开始)。
+在 clone 的上级目录执行；已克隆过仓库时无需重复 `git clone`。更新时在 clone 目录执行 `git pull`，随后在 Pi 中执行 `/reload`。全部扩展的安装方式见[根 README](../../../README.md#快速开始)。
 
 ## 用法
 
