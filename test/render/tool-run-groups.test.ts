@@ -259,6 +259,31 @@ function assistantRow(
 	);
 }
 
+/** 构造仍在流式的一条助手消息：正文与思考都还没写完。 */
+function streamingRow(
+	options: { text?: string; thinking?: string } = {},
+	hideThinkingBlock = false,
+) {
+	const content: Array<Record<string, unknown>> = [];
+	if (options.thinking !== undefined) content.push({ type: "thinking", thinking: options.thinking });
+	if (options.text !== undefined) content.push({ type: "text", text: options.text });
+	const row = new AssistantMessageComponent(
+		undefined,
+		hideThinkingBlock,
+		getMarkdownTheme(),
+		"Thinking...",
+		1,
+		[],
+	);
+	row.updateContent({ content, stopReason: undefined } as never, true);
+	return row;
+}
+
+/** 读取折叠件可能会改写的内部字段。 */
+function internalsOf(row: AssistantMessageComponent) {
+	return row as unknown as { hiddenThinkingLabel?: string; hideThinkingBlock?: boolean };
+}
+
 function summariesOf(mode: { chatContainer: Container }): ToolRunSummary[] {
 	return mode.chatContainer.children.filter(
 		(child) => child instanceof ToolRunSummary,
@@ -814,7 +839,7 @@ check("同一请求的工具段随轮次增长合入同一行摘要", () => {
 	);
 });
 
-check("执行中：已完成部分收成摘要，执行中的工具行留在摘要下方", () => {
+check("执行中：所有调用收成一行，文案用进行时", () => {
 	const running = bashRow("c3", "sleep 5");
 	const mode = fakeMode([
 		assistantRow({ thinking: "先看目录" }),
@@ -828,13 +853,106 @@ check("执行中：已完成部分收成摘要，执行中的工具行留在摘�
 
 	const summaries = summariesOf(mode);
 	assert.equal(summaries.length, 1);
-	assert.equal(summaries[0]!.children.includes(running), false, "执行中的行不进入摘要");
-	assert.equal(mode.chatContainer.children.length, 2);
-	assert.equal(mode.chatContainer.children[1], running, "执行中的行紧跟在摘要下方");
+	assert.equal(summaries[0]!.children.includes(running), true, "执行中的行也进入摘要");
+	assert.equal(mode.chatContainer.children.length, 1, "执行中也只有一行摘要");
+	const lines = plain(summaries[0]!.render(WIDTH));
+	assert.equal(lines.length, 3, `收起态：空行 + 摘要 + 正在跑的那一条\n${JSON.stringify(lines)}`);
+	assert.equal(lines[1]!.trimStart(), "Thought for 3s, running 3 bash commands");
+	assert.equal(lines[2]!.trimStart(), '└ bash command="sleep 5"', "子行显示正在跑的那条调用");
+});
+
+check("流式中的静默轮次不把区间切成两行", () => {
+	const streaming = streamingRow({ thinking: "再看看测试" });
+	const mode = fakeMode([
+		assistantRow({ text: "先看目录" }),
+		finishedBash("c1", "ls"),
+		finishedBash("c2", "pwd"),
+		streaming,
+		bashRow("c3", "npm test"),
+	]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	assert.equal(isSilentTurn(streaming), true, "流式中的消息按当前内容判定");
+	const summaries = summariesOf(mode);
+	assert.equal(summaries.length, 1, "流式中的静默轮次不是硬边界");
+	assert.equal(mode.chatContainer.children.length, 2, "正文 + 一行摘要");
 	assert.equal(
 		plain(summaries[0]!.render(WIDTH))[1]!.trimStart(),
-		"Thought for 3s, ran 2 bash commands",
+		"running 3 bash commands",
+		"已完成的与还在跑的同在一句里",
 	);
+});
+
+check("流式中不改流式消息的占位标签与思考开关", () => {
+	const streaming = streamingRow({ thinking: "正在看目录" });
+	const mode = fakeMode([streaming, bashRow("c1", "npm test")]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	const internals = internalsOf(streaming);
+	assert.equal(mode.chatContainer.children.length, 1, "消息收进摘要，行数不增");
+	assert.equal(internals.hiddenThinkingLabel, "Thinking...", "占位标签留到消息结束");
+	assert.equal(internals.hideThinkingBlock, false, "不改它自己的思考开关");
+});
+
+check("正文出现后把它拆到摘要之上", () => {
+	const streaming = streamingRow({ thinking: "先看目录" });
+	const mode = fakeMode([streaming, bashRow("c1", "ls")]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+	assert.equal(mode.chatContainer.children.length, 1, "还没有正文时收在摘要里");
+
+	streaming.updateContent(
+		{
+			content: [
+				{ type: "thinking", thinking: "先看目录" },
+				{ type: "text", text: "我看到了两个问题" },
+			],
+			stopReason: undefined,
+		} as never,
+		true,
+	);
+	groupSilentTurns(mode);
+
+	const children = mode.chatContainer.children;
+	assert.equal(children.length, 2, "正文把它从区间里拆出来");
+	assert.equal(children[0], streaming, "正文渲染在摘要之前");
+	assert.equal(
+		plain(children[1]!.render(WIDTH))[1]!.trimStart(),
+		"running 1 bash command",
+	);
+	assert.equal(internalsOf(streaming).hiddenThinkingLabel, "Thinking...", "占位仍归 Pi");
+});
+
+check("收起态显示正在跑的那一条调用，结束后收起", () => {
+	const running = bashRow("c1", "npm test");
+	const mode = fakeMode([assistantRow({}), finishedBash("c2", "ls"), running]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	const summary = summariesOf(mode)[0]!;
+	const lines = plain(summary.render(WIDTH));
+	assert.equal(lines.length, 3, JSON.stringify(lines));
+	assert.equal(lines[2]!.trimStart(), '└ bash command="npm test"');
+
+	finish(running);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+	const done = plain(summariesOf(mode)[0]!.render(WIDTH));
+	assert.equal(done.length, 2, `全部结束后只剩摘要行\n${JSON.stringify(done)}`);
+});
+
+check("并行时子行取发起顺序里的第一条调用", () => {
+	const first = bashRow("c1", "npm test");
+	const second = toolRow("read", "c2", { path: "a.ts" });
+	const mode = fakeMode([first, second]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	const lines = plain(summariesOf(mode)[0]!.render(WIDTH));
+	assert.equal(lines.length, 3, JSON.stringify(lines));
+	assert.equal(lines[2]!.trimStart(), '└ bash command="npm test"');
 });
 
 check("执行中重扫不拆散已有摘要，展开状态跟到新实例", () => {
@@ -852,23 +970,25 @@ check("执行中重扫不拆散已有摘要，展开状态跟到新实例", () =
 	const rebuilt = summariesOf(mode);
 	assert.equal(rebuilt.length, 1, "摘要不应被拆回组与散行");
 	assert.equal(rebuilt[0]!.expanded, true, "重建后保留展开状态");
-	assert.equal(rebuilt[0]!.children.includes(running), false);
+	assert.equal(rebuilt[0]!.children.includes(running), true, "执行中的行同在一行摘要里");
 
 	groupSilentTurns(mode);
 	assert.equal(summariesOf(mode)[0], rebuilt[0], "区间未变化时复用实例");
 });
 
-check("区间里还没有已完成的调用时，执行中的工具行保持原样", () => {
+check("第一个调用出现就收成一行，不先占一行再收起", () => {
 	const running = bashRow("c1", "npm test");
 	const mode = fakeMode([assistantRow({}), running]);
 	groupToolRuns(mode);
 	groupSilentTurns(mode);
 
-	assert.equal(summariesOf(mode).length, 0);
-	assert.equal(mode.chatContainer.children[1], running);
+	const summaries = summariesOf(mode);
+	assert.equal(summaries.length, 1);
+	assert.equal(mode.chatContainer.children.length, 1, "执行中也只有一行摘要");
+	assert.equal(plain(summaries[0]!.render(WIDTH))[1]!.trimStart(), "running 1 bash command");
 });
 
-check("执行中的改动行留在摘要之外，摘要只覆盖已完成部分", () => {
+check("执行中的改动行收进摘要，收起态仍逐条渲染", () => {
 	const edit = toolRow("edit", "e1", { path: "a.ts" });
 	const mode = fakeMode([
 		assistantRow({}),
@@ -882,11 +1002,14 @@ check("执行中的改动行留在摘要之外，摘要只覆盖已完成部分"
 
 	const summaries = summariesOf(mode);
 	assert.equal(summaries.length, 1);
-	assert.equal(mode.chatContainer.children.includes(edit), true);
-	assert.equal(plain(summaries[0]!.render(WIDTH))[1]!.trimStart(), "ran 2 bash commands");
+	assert.equal(mode.chatContainer.children.length, 1, "容器里只有摘要行");
+	assert.equal(summaries[0]!.children.includes(edit), true, "改动行同在一行摘要里");
+	const lines = plain(summaries[0]!.render(WIDTH));
+	assert.equal(lines[1]!.trimStart(), "ran 2 bash commands");
+	assert.ok(lines.length > 2, "收起态下改动行仍逐条渲染");
 });
 
-check("并行调用中先结束的调用并入摘要，仍在执行的留在下方", () => {
+check("并行调用中先结束的调用不改变行数", () => {
 	const slow = bashRow("c3", "sleep 5");
 	const fast = bashRow("c4", "ls");
 	const mode = fakeMode([
@@ -900,22 +1023,26 @@ check("并行调用中先结束的调用并入摘要，仍在执行的留在下�
 	groupToolRuns(mode);
 	groupSilentTurns(mode);
 
-	assert.equal(summariesOf(mode).length, 1);
-	assert.equal(mode.chatContainer.children.length, 3, "摘要 + 两条执行中的行");
+	const summaries = summariesOf(mode);
+	assert.equal(summaries.length, 1);
+	assert.equal(mode.chatContainer.children.length, 1, "四条调用也只占一行摘要");
+	assert.equal(
+		plain(summaries[0]!.render(WIDTH))[1]!.trimStart(),
+		"running 4 bash commands",
+		"执行中统计全部调用",
+	);
 
 	finish(fast);
 	groupToolRuns(mode);
 	groupSilentTurns(mode);
-	const summaries = summariesOf(mode);
-	assert.equal(summaries.length, 1);
 	assert.equal(
-		plain(summaries[0]!.render(WIDTH))[1]!.trimStart(),
-		"ran 3 bash commands",
-		"先结束的调用计入摘要",
+		plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
+		"running 4 bash commands",
+		"还有调用在跑，行数不变",
 	);
 	assert.equal(summaries[0]!.children.includes(fast), true);
-	assert.equal(summaries[0]!.children.includes(slow), false);
-	assert.deepEqual(mode.chatContainer.children, [summaries[0], slow], "仍在执行的跟在摘要下方");
+	assert.equal(summaries[0]!.children.includes(slow), true);
+	assert.equal(mode.chatContainer.children.length, 1, "先结束的调用也不另起一行");
 
 	finish(slow);
 	groupToolRuns(mode);
@@ -932,8 +1059,8 @@ check("并行调用按发起顺序汇总，先结束的调用不改变顺序", (
 	groupSilentTurns(mode);
 	assert.equal(
 		plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
-		"ran 1 bash command",
-		"先结束的调用先计入摘要",
+		"running 1 read call, 1 bash command",
+		"执行中的调用也计入摘要",
 	);
 
 	finish(read);
@@ -960,8 +1087,8 @@ check("三条并行调用逆序结束时，摘要仍按发起顺序汇总", () =
 	groupSilentTurns(mode);
 	assert.equal(
 		plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
-		"ran 1 bash command",
-		"只有已结束的调用计入摘要",
+		"running 1 read call, 1 grep call, 1 bash command",
+		"执行中的调用也计入摘要",
 	);
 
 	// 结束顺序与发起顺序相反：bash 已结束，接着 grep，最后 read。
@@ -987,18 +1114,18 @@ check("执行中的改动行与已完成的工具行并存", () => {
 
 	const summary = summariesOf(mode)[0]!;
 	assert.equal(plain(summary.render(WIDTH))[1]!.trimStart(), "ran 1 bash command");
-	assert.equal(summary.children.includes(edit), false, "执行中的改动行不进摘要");
-	assert.deepEqual(mode.chatContainer.children, [summary, edit]);
+	assert.equal(summary.children.includes(edit), true, "改动行同在一行摘要里");
+	assert.equal(mode.chatContainer.children.length, 1, "容器里只有摘要行");
 
 	finish(edit);
 	groupToolRuns(mode);
 	groupSilentTurns(mode);
 	const rebuilt = summariesOf(mode)[0]!;
 	assert.equal(rebuilt.children.includes(edit), true);
-	assert.deepEqual(mode.chatContainer.children, [rebuilt]);
+	assert.equal(mode.chatContainer.children.length, 1);
 });
 
-check("摘要之后追加的执行中行被重扫保留在摘要下方", () => {
+check("摘要之后追加的执行中行直接并入同一行摘要", () => {
 	const bash = finish(bashRow("b1", "ls"));
 	const mode = fakeMode([assistantRow({}), bash]);
 	groupToolRuns(mode);
@@ -1013,9 +1140,12 @@ check("摘要之后追加的执行中行被重扫保留在摘要下方", () => {
 	groupSilentTurns(mode);
 
 	const rebuilt = summariesOf(mode)[0]!;
-	assert.equal(rebuilt.children.includes(next), false, "执行中的行不进摘要");
-	assert.equal(mode.chatContainer.children.at(-1), next, "执行中的行留在摘要下方");
-	assert.equal(plain(rebuilt.render(WIDTH))[1]!.trimStart(), "ran 1 bash command");
+	assert.equal(rebuilt.children.includes(next), true, "执行中的行直接并入摘要");
+	assert.equal(mode.chatContainer.children.length, 1, "容器里仍然只有一行摘要");
+	assert.equal(
+		plain(rebuilt.render(WIDTH))[1]!.trimStart(),
+		"running 1 bash command, 1 read call",
+	);
 });
 
 check("执行中切到展开后，工具结束重建仍按发起顺序且保持展开", () => {
@@ -1035,7 +1165,7 @@ check("执行中切到展开后，工具结束重建仍按发起顺序且保持�
 	assert.deepEqual(summary.children.slice(1), [bash, read], "按发起顺序铺开");
 });
 
-check("多个摘要并存时，执行中行留在自己的区间下方", () => {
+check("多个摘要并存时，执行中行收进自己那一行摘要", () => {
 	const firstRun = finish(bashRow("b1", "ls"));
 	const running = bashRow("b2", "pwd");
 	const user = () => new UserMessageComponent("继续", getMarkdownTheme(), 1);
@@ -1045,7 +1175,11 @@ check("多个摘要并存时，执行中行留在自己的区间下方", () => {
 
 	const first = summariesOf(mode)[0]!;
 	assert.equal(plain(first.render(WIDTH))[1]!.trimStart(), "ran 1 bash command");
-	assert.equal(mode.chatContainer.children.at(-1), running);
+	assert.equal(mode.chatContainer.children.length, 3, "两个请求各一行摘要，用户消息在中间");
+	assert.equal(
+		plain(summariesOf(mode)[1]!.render(WIDTH))[1]!.trimStart(),
+		"running 1 bash command",
+	);
 
 	finish(running);
 	groupToolRuns(mode);
@@ -1513,6 +1647,258 @@ check("重复安装接管仍成功且不叠加处理", () => {
 
 	assert.equal(mode.chatContainer.children.length, 1);
 	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "ran 2 bash commands");
+});
+
+const ORIGINAL_HANDLE_EVENT_KEY = Symbol.for("pi-toolkit.tool-run-groups.handle-event");
+
+/**
+ * 按真实顺序驱动 `handleEvent`：把 Pi 侧的原始实现换成“往容器里追加工具行”，
+ * wrapper 再走一遍自己的聚合逻辑。
+ */
+/** `dispatchEvents` 会临时换掉原型方法：并发跑会互相踩踏，统一排成一条队。 */
+let dispatchQueue: Promise<unknown> = Promise.resolve();
+
+async function dispatchEvents(
+	mode: ReturnType<typeof fakeMode>,
+	events: unknown[],
+	createRow: (event: { type?: string; [key: string]: unknown }) => unknown,
+	after?: (event: unknown) => void,
+	gapMs = 0,
+): Promise<void> {
+	const run = dispatchQueue.then(() => runDispatch(mode, events, createRow, after, gapMs));
+	dispatchQueue = run.catch(() => undefined);
+	return run;
+}
+
+async function runDispatch(
+	mode: ReturnType<typeof fakeMode>,
+	events: unknown[],
+	createRow: (event: { type?: string; [key: string]: unknown }) => unknown,
+	after?: (event: unknown) => void,
+	gapMs = 0,
+): Promise<void> {
+	const prototype = InteractiveMode.prototype as unknown as Record<PropertyKey, unknown> & {
+		handleEvent: (event: unknown) => Promise<void>;
+	};
+	// wrapper 在安装时把原始方法绑进闭包，所以要先清掉已保存的版本再安装。
+	const savedHandler = prototype.handleEvent;
+	const savedOriginal = prototype[ORIGINAL_HANDLE_EVENT_KEY];
+	delete prototype[ORIGINAL_HANDLE_EVENT_KEY];
+	prototype.handleEvent = async function (this: typeof mode, event: unknown) {
+		const row = createRow(event as { type?: string });
+		if (row) this.chatContainer!.addChild(row as never);
+	};
+	try {
+		assert.equal(installToolRunGroups(), true);
+		for (const event of events) {
+			await prototype.handleEvent.call(mode, event);
+			after?.(event);
+			// 思考耗时按真实时钟累计：需要拉开间隔的用例由调用方指定。
+			if (gapMs > 0) await new Promise((resolve) => setTimeout(resolve, gapMs));
+		}
+	} finally {
+		prototype.handleEvent = savedHandler;
+		if (savedOriginal === undefined) delete prototype[ORIGINAL_HANDLE_EVENT_KEY];
+		else prototype[ORIGINAL_HANDLE_EVENT_KEY] = savedOriginal;
+	}
+}
+
+check("工具一出现就收成一行：流式与执行开始", async () => {
+	const rows = new Map<string, ToolExecutionComponent>();
+	const mode = fakeMode([assistantRow({})]);
+	const rowsOf = (event: { type?: string; [key: string]: unknown }) => {
+		const parts = (event.message as { content?: Array<{ type?: string; id?: string; name?: string }> } | undefined)
+			?.content ?? [];
+		for (const part of parts) {
+			if (part.type !== "toolCall" || !part.id || rows.has(part.id)) continue;
+			rows.set(part.id, toolRow(String(part.name), part.id));
+			return rows.get(part.id);
+		}
+		if (event.type === "tool_execution_start") {
+			const id = String(event.toolCallId);
+			if (rows.has(id)) return undefined;
+			rows.set(id, toolRow(String(event.toolName), id));
+			return rows.get(id);
+		}
+		return undefined;
+	};
+
+	const call = (id: string, name: string, command: string) => ({ type: "toolCall", id, name, arguments: { command } });
+	await dispatchEvents(
+		mode,
+		[
+			{ type: "message_start", message: { role: "assistant", content: [] } },
+			{ type: "message_update", message: { role: "assistant", content: [call("c1", "bash", "ls")] } },
+			{
+				type: "message_update",
+				message: { role: "assistant", content: [call("c1", "bash", "ls"), call("c2", "bash", "pwd")] },
+			},
+			{ type: "tool_execution_start", toolCallId: "c1", toolName: "bash", args: { command: "ls" } },
+			{ type: "tool_execution_start", toolCallId: "c2", toolName: "bash", args: { command: "pwd" } },
+		],
+		rowsOf,
+	);
+
+	const summaries = summariesOf(mode);
+	assert.equal(summaries.length, 1);
+	assert.equal(mode.chatContainer.children.length, 1, "两个调用也只占一行摘要");
+	assert.equal(
+		plain(summaries[0]!.render(WIDTH))[1]!.trimStart(),
+		"running 2 bash commands",
+	);
+
+	// 场景 2：`tool_execution_start` 直接出现，同样立刻收成一行。
+	const started = fakeMode([assistantRow({})]);
+	await dispatchEvents(
+		started,
+		[{ type: "tool_execution_start", toolCallId: "c1", toolName: "bash", args: { command: "npm test" } }],
+		() => bashRow("c1", "npm test"),
+	);
+
+	const startedSummaries = summariesOf(started);
+	assert.equal(startedSummaries.length, 1);
+	assert.equal(started.chatContainer.children.length, 1, "执行中也只有一行摘要");
+	assert.equal(plain(startedSummaries[0]!.render(WIDTH))[1]!.trimStart(), "running 1 bash command");
+});
+
+check("事件流里正文一到就重扫，把消息从摘要里拆出来", async () => {
+	const streaming = streamingRow({ thinking: "先看目录" });
+	const mode = fakeMode([streaming]);
+	const render = (event: { type?: string; [key: string]: unknown }) => {
+		if (event.type === "message_update") streaming.updateContent(event.message as never, true);
+		if (event.type !== "tool_execution_start") return undefined;
+		return bashRow(String(event.toolCallId), "npm test");
+	};
+	const counts: number[] = [];
+	await dispatchEvents(
+		mode,
+		[
+			{ type: "message_start", message: { role: "assistant", content: [] } },
+			{
+				type: "message_update",
+				message: { role: "assistant", content: [{ type: "thinking", thinking: "先看目录" }] },
+			},
+			{ type: "tool_execution_start", toolCallId: "c1", toolName: "bash", args: { command: "npm test" } },
+			{
+				type: "message_update",
+				message: {
+					role: "assistant",
+					content: [
+						{ type: "thinking", thinking: "先看目录" },
+						{ type: "text", text: "我看到了两个问题" },
+					],
+				},
+			},
+		],
+		render,
+		() => counts.push(mode.chatContainer.children.length),
+	);
+
+	assert.equal(counts[2], 1, "只有思考时收成一行摘要");
+	assert.equal(counts.at(-1), 2, "正文出现后重扫，把它拆成两行");
+	const children = mode.chatContainer.children;
+	assert.equal(children[0], streaming, "正文渲染在摘要之前");
+	assert.ok(children[1] instanceof ToolRunSummary);
+});
+
+check("流式期间就被收进摘要的静默轮次，耗时仍计入摘要行", async () => {
+	// 复刻 Pi 的真实顺序：`message_start` 建组件，`message_update` 带 toolCall 时立刻挂工具行，
+	// 静默轮次因此在 `message_end` 之前就已经在摘要里。
+	let streaming: AssistantMessageComponent | undefined;
+	const rows = new Map<string, ToolExecutionComponent>();
+	const call = (id: string) => ({ type: "toolCall", id, name: "bash", arguments: { command: "npm test" } });
+	const createRow = (event: { type?: string; [key: string]: unknown }) => {
+		if (event.type === "message_start") {
+			streaming = streamingRow();
+			return streaming;
+		}
+		if (event.type === "message_update") {
+			streaming!.updateContent(event.message as never, true);
+			const content =
+				(event.message as { content?: Array<{ type?: string; id?: string; name?: string }> }).content ?? [];
+			for (const part of content) {
+				if (part.type !== "toolCall" || !part.id || rows.has(part.id)) continue;
+				const row = toolRow(String(part.name), part.id, { command: "npm test" });
+				rows.set(part.id, row);
+				return row;
+			}
+			return undefined;
+		}
+		if (event.type === "message_end") {
+			streaming!.updateContent(event.message as never, false);
+			return undefined;
+		}
+		if (event.type === "tool_execution_end") {
+			finish(rows.get(String(event.toolCallId))!);
+		}
+		return undefined;
+	};
+
+	const mode = fakeMode([]);
+	const thinking = { type: "thinking", thinking: "跑测试" };
+	await dispatchEvents(
+		mode,
+		[
+			{ type: "message_start", message: { role: "assistant", content: [] } },
+			{ type: "message_update", message: { role: "assistant", content: [thinking] } },
+			{ type: "message_update", message: { role: "assistant", content: [thinking, call("c1")] } },
+			{
+				type: "message_end",
+				message: { role: "assistant", stopReason: "toolUse", content: [thinking, call("c1")] },
+			},
+			{ type: "tool_execution_end", toolCallId: "c1", toolName: "bash", result: {} },
+		],
+		createRow,
+		undefined,
+		12,
+	);
+
+	assert.equal(mode.chatContainer.children.length, 1, "静默轮次与工具行收在一行摘要里");
+	assert.ok(mode.chatContainer.children[0] instanceof ToolRunSummary);
+	assert.equal(
+		plain(mode.chatContainer.children[0]!.render(WIDTH))[1]!.trimStart(),
+		"Thought for 1s, ran 1 bash command",
+		"耗时记在那条已经收进摘要的消息上，摘要行才拿得到",
+	);
+});
+
+check("只含空白的首个正文片段不算正文出现，后到的正文仍被拆出去", async () => {
+	let streaming: AssistantMessageComponent | undefined;
+	const createRow = (event: { type?: string; [key: string]: unknown }) => {
+		if (event.type === "message_start") {
+			streaming = streamingRow();
+			return streaming;
+		}
+		if (event.type === "message_update") {
+			streaming!.updateContent(event.message as never, true);
+			return undefined;
+		}
+		if (event.type === "tool_execution_start") return bashRow(String(event.toolCallId), "npm test");
+		return undefined;
+	};
+	const mode = fakeMode([]);
+	const thinking = { type: "thinking", thinking: "先看目录" };
+	await dispatchEvents(
+		mode,
+		[
+			{ type: "message_start", message: { role: "assistant", content: [] } },
+			{ type: "message_update", message: { role: "assistant", content: [thinking] } },
+			{ type: "tool_execution_start", toolCallId: "c1", toolName: "bash", args: { command: "npm test" } },
+			{
+				type: "message_update",
+				message: { role: "assistant", content: [thinking, { type: "text", text: "\n" }] },
+			},
+			{
+				type: "message_update",
+				message: { role: "assistant", content: [thinking, { type: "text", text: "我看到了两个问题" }] },
+			},
+		],
+		createRow,
+	);
+
+	const children = mode.chatContainer.children;
+	assert.equal(children.length, 2, "正文到达后把它从摘要里拆出来");
+	assert.equal(children[0], streaming, "正文渲染在摘要之前");
 });
 
 finishSuite();

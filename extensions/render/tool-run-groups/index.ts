@@ -16,8 +16,9 @@
  * 那行摘要，所以收起态不会在摘要下面多留一行 `Thought for Ns`。展开后显示思考正文，
  * Pi 的 `hideThinkingBlock` 为 `true` 时这些轮次不显示任何思考内容（耗时只在摘要行上）。
  *
- * 收起：`Thought for 28s, ran 8 bash commands`；执行中的工具行不折叠，留在摘要
- * 下方，保留调用行；`tool_execution_end` 后并入同一行摘要。
+ * 收起：`Thought for 28s, ran 8 bash commands`；执行中同样只有一行，文案换成
+ * 进行时 `running 8 bash commands`，下面再跟一行 `└ <正在跑的那条调用>`。工具行
+ * 一创建就并入摘要，行数不随后续调用增长；工具结束后重扫，文案回到完成时、子行收起。
  * 有失败时只把计数片段标红（`· 1 failed`），摘要正文保持 dim——一两个调用失败
  * 不代表整段都失败。展开（Ctrl+O 或点击摘要行）显示每个调用各自的完整内容。
  * 思考结束后，隐藏思考的标签从流式占位 `Thinking...` 换成 `Thought for Ns`。
@@ -37,6 +38,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
 	Container,
+	stripTerminalSequences,
 	truncateToWidth,
 	type Component,
 	type TuiMouseEvent,
@@ -52,6 +54,7 @@ const ORIGINAL_UPDATE_THINKING = Symbol.for("pi-toolkit.tool-run-groups.update-t
 const ORIGINAL_SET_THINKING_LABEL = Symbol.for("pi-toolkit.tool-run-groups.set-thinking-label");
 /** 摘要行缩进量，与 message-marks 的标记栏同宽，使正文从同一列开始。 */
 const GUTTER = 2;
+const GUTTER_SPACES = " ".repeat(GUTTER);
 /** 改动类工具必须逐条可见。 */
 const SOLO_TOOLS = new Set(["edit", "write"]);
 /** 第一级至少两个连续工具行才收紧；单条调用由第二级摘要行折叠。 */
@@ -128,10 +131,14 @@ function seconds(thoughtMs: number): number {
 	return Math.max(1, Math.round(thoughtMs / 1000));
 }
 
-/** 收起态的完整摘要：`Thought for 2s, ran 3 bash commands`。 */
-export function describeRun(toolNames: readonly string[], thoughtMs?: number): string {
+/** 收起态的完整摘要：`Thought for 2s, ran 3 bash commands`；执行中用 `running`。 */
+export function describeRun(
+	toolNames: readonly string[],
+	thoughtMs?: number,
+	running = false,
+): string {
 	const thought = thoughtMs === undefined ? "" : `Thought for ${seconds(thoughtMs)}s, `;
-	return `${thought}ran ${summarize(toolNames)}`;
+	return `${thought}${running ? "running" : "ran"} ${summarize(toolNames)}`;
 }
 
 function isToolRow(value: unknown): value is ToolRow {
@@ -156,6 +163,7 @@ export function applyThoughtLabel(assistant: Component, thoughtMs: number): void
  */
 function setThinkingHidden(value: unknown, hidden: boolean): void {
 	if (!(value instanceof AssistantMessageComponent)) return;
+	if (isStreaming(value)) return;
 	const internals = value as unknown as AssistantInternals;
 	if (internals.hideThinkingBlock === hidden) return;
 	internals.setHideThinkingBlock?.(hidden);
@@ -179,7 +187,9 @@ const thoughtFromMessage: ThoughtSource = (assistant) => thoughtByMessage.get(as
 /** 摘要行已经统计过区间内轮次的耗时，收起与展开都不再显示各自的标签。 */
 function clearAbsorbedThoughtLabels(items: readonly Component[]): void {
 	for (const item of items) {
-		if (item instanceof AssistantMessageComponent) clearThoughtLabel(item);
+		if (!(item instanceof AssistantMessageComponent)) continue;
+		if (isStreaming(item)) continue;
+		clearThoughtLabel(item);
 	}
 }
 
@@ -218,12 +228,25 @@ function claimTrailingThought(summary: ToolRunSummary, trailing: Component | und
  *
  * 中断、报错与截断的轮次自带提示文本，不能折叠。内部结构不可用时同样返回
  * `false` —— 退化到不合并，比错误地藏起内容安全。
+ *
+ * 流式中的消息按当前内容判定：正文一出现，`noteStreamingChange` 就触发重扫，
+ * 把它从区间里拆出来，正文仍渲染在摘要行之上。
  */
 export function isSilentTurn(value: unknown): boolean {
 	if (!isSettledAssistant(value)) return false;
 	const internals = value as AssistantInternals;
 	if (!Array.isArray(internals.markdownSlots)) return false;
 	return !internals.markdownSlots.some((slot) => slot.kind === "text");
+}
+
+/**
+ * 还在流式的助手消息：正文与思考都没写完，占位标签与思考可见性仍归 Pi 管。
+ *
+ * 折叠件只安排它的位置，不去清标签、也不去改开关——改过的开关会一直留到消息结束，
+ * 把用户本来能看到的思考正文一起藏掉。
+ */
+function isStreaming(value: unknown): boolean {
+	return (value as AssistantInternals | undefined)?.isStreaming === true;
 }
 
 /** 已正常结束的助手消息：中断、报错与截断的轮次自带提示文本，不能折叠。 */
@@ -264,12 +287,8 @@ export class ToolRunGroup extends Container {
 	}
 
 	/** 当前状态，每次调用重新读取子工具行。 */
-	stats(): { running: boolean; failed: number } {
-		const rows = this.rows();
-		return {
-			running: rows.some((row) => row.isPartial),
-			failed: rows.filter((row) => row.result?.isError).length,
-		};
+	stats(): { failed: number } {
+		return { failed: this.rows().filter((row) => row.result?.isError).length };
 	}
 
 	setExpanded(expanded: boolean): void {
@@ -316,7 +335,7 @@ export class ToolRunGroup extends Container {
  * 把 `chatContainer` 里相邻的工具行合并成 `ToolRunGroup`。
  *
  * 幂等：已成组的部分不是 `ToolExecutionComponent`，再次调用不会重复包装。
- * 执行中的工具段保留原行，结束后由 `tool_execution_end` 触发重新扫描。
+ * 执行中的工具段不在这里成组：它由区间摘要代表，工具结束时重扫入组。
  */
 export function groupToolRuns(mode: GroupableMode): void {
 	const container = mode.chatContainer;
@@ -361,7 +380,7 @@ export function groupToolRuns(mode: GroupableMode): void {
 export interface ToolRunSummaryOptions {
 	/** 按发生顺序排列：助手消息、工具行/组交替出现。 */
 	items: Component[];
-	/** 区间里所有项的原始顺序（含留在摘要下方的执行中行），重扫时按它恢复调用顺序。 */
+	/** 区间里所有项的原始顺序，重扫时按它恢复调用顺序。 */
 	sequence?: readonly Component[];
 	expanded: boolean;
 	theme: () => Theme | undefined;
@@ -388,7 +407,7 @@ export class ToolRunSummary extends Container {
 	private readonly requestRender: () => void;
 	private readonly thoughtMsFor: ThoughtSource;
 	private readonly extraThought: Component | undefined;
-	/** 区间原始顺序：执行中的行不在 `children` 里，重扫要靠它把顺序还原。 */
+	/** 区间原始顺序：重扫与复用判断都看它。 */
 	private readonly itemOrder: readonly Component[];
 	private expandedState: boolean;
 	private piHidden: boolean;
@@ -416,7 +435,7 @@ export class ToolRunSummary extends Container {
 		return this.expandedState;
 	}
 
-	/** 区间里所有项的原始顺序，含留在摘要下方的执行中行。 */
+	/** 区间里所有项的原始顺序。 */
 	get sequence(): readonly Component[] {
 		return this.itemOrder;
 	}
@@ -462,9 +481,10 @@ export class ToolRunSummary extends Container {
 			return ["", summary, ...super.render(width)];
 		}
 		// 普通工具段由摘要行代表；改动行不靠摘要行代表，收起时也逐条渲染。
+		const activity = this.runningLine(width);
 		const body: string[] = [];
 		const layout: Array<{ child: Component; start: number; height: number }> = [];
-		let top = 2; // 空行 + 摘要行
+		let top = 2 + (activity ? 1 : 0); // 空行 + 摘要行（+ 正在跑的那条）
 		for (const child of this.children) {
 			if (isToolSegment(child) && !isSoloRow(child)) continue;
 			// 静默轮次收起时不占行（D1）；展开后仍在时间线里看到思考正文。
@@ -475,7 +495,28 @@ export class ToolRunSummary extends Container {
 			body.push(...lines);
 		}
 		this.soloLayout = layout;
-		return ["", summary, ...body];
+		return activity ? ["", summary, activity, ...body] : ["", summary, ...body];
+	}
+
+	/**
+	 * 收起态下正在跑的那一条：取第一个还在执行的普通调用自己的调用行，让命令行 / 路径
+	 * 照旧看得见。`edit` / `write` 本来逐条可见，不重复。
+	 *
+	 * 工具行的渲染带底色与它自己的配色，只取文字后统一重新上 dim，不把整块底色搬进来。
+	 */
+	private runningLine(width: number): string | undefined {
+		for (const child of this.children) {
+			if (!isToolRow(child) || child.isPartial !== true || isSoloRow(child)) continue;
+			const text = child
+				.render(width)
+				.map((line) => stripTerminalSequences(line).trim())
+				.find((line) => line !== "");
+			if (text === undefined) continue;
+			const theme = this.themeSource();
+			const line = `${GUTTER_SPACES}└ ${text}`;
+			return truncateToWidth(theme ? theme.fg("dim", line) : line, width);
+		}
+		return undefined;
 	}
 
 	handleMouse(event: TuiMouseEvent): MouseDispatchResult | undefined {
@@ -507,8 +548,10 @@ export class ToolRunSummary extends Container {
 		const names: string[] = [];
 		let thoughtMs = 0;
 		let failed = 0;
+		let running = false;
 		for (const child of this.children) {
 			if (child instanceof ToolRunGroup) {
+				// 组里只有已结束的调用（执行中的行不成组），进行时只可能来自散工具行。
 				names.push(...child.toolNames);
 				failed += child.stats().failed;
 			} else if (isToolRow(child)) {
@@ -516,13 +559,14 @@ export class ToolRunSummary extends Container {
 				if (isSoloRow(child)) continue;
 				names.push(String(child.toolName));
 				if (child.result?.isError) failed++;
+				running ||= child.isPartial === true;
 			} else if (child instanceof AssistantMessageComponent) {
 				thoughtMs += this.thoughtMsFor(child) ?? 0;
 			}
 		}
 		if (this.extraThought) thoughtMs += this.thoughtMsFor(this.extraThought) ?? 0;
 		if (this.trailingThought) thoughtMs += this.thoughtMsFor(this.trailingThought) ?? 0;
-		const text = describeRun(names, thoughtMs > 0 ? thoughtMs : undefined);
+		const text = describeRun(names, thoughtMs > 0 ? thoughtMs : undefined, running);
 		return styledSummaryLine(text, failed, width, this.themeSource());
 	}
 }
@@ -540,7 +584,7 @@ function styledSummaryLine(
 ): string {
 	const note = failed > 0 ? ` · ${failed} failed` : "";
 	const styled = theme ? theme.fg("dim", text) + theme.fg("error", note) : text + note;
-	return truncateToWidth(" ".repeat(GUTTER) + styled, width);
+	return truncateToWidth(GUTTER_SPACES + styled, width);
 }
 
 interface Region {
@@ -571,16 +615,9 @@ function isAbsorbable(value: unknown): boolean {
 }
 
 /**
- * 执行中的工具行：不进摘要，留在摘要下方——摘要行只有计数，看不到命令行、
- * 流式输出与实时计时。并行调用里已结束的部分照常计入，执行期间最多只多出
- * 正在跑的那几行。
- */
-function isRunningSegment(item: Component): boolean {
-	return isToolRow(item) && item.isPartial === true;
-}
-
-/**
  * 区间内普通工具段的数量：一段都没有时没有可摘要的内容。
+ *
+ * 执行中的调用同样算数：摘要行从第一个调用起就存在，行数不随后续调用增长。
  *
  * `edit` / `write` 不算在内：它们始终逐条渲染，不需要靠摘要行代表。
  */
@@ -612,9 +649,8 @@ function sameItems(left: readonly Component[], right: readonly Component[]): boo
  * 它引发的调用收成一行摘要，下一条正文之后的调用另起一行。
  * `edit` / `write` 行与报错或中断的轮次是硬边界。
  *
- * 区间里已结束的部分（含并行调用中先结束的）收进摘要行，执行中的工具行留在
- * 摘要下方——命令行、流式输出与实时计时照常可见，执行结束后再由
- * `tool_execution_end` 并入同一行。
+ * 区间里的调用（含还在执行的）一并收进摘要行：从第一个调用起就只有一行，
+ * 文案用进行时；工具结束后再扫一次，回到完成时。
  * 已有的摘要会先拆回子组件再重新扫描，因此幂等；区间未变化时复用原实例，
  * 保留用户的折叠状态。
  */
@@ -627,11 +663,11 @@ export function groupSilentTurns(
 
 	const flat: Component[] = [];
 	const previous = new Map<Component, ToolRunSummary>();
-	/** 已通过摘要的原始顺序入队的项：执行中的行同时还在容器里，不能再插一次。 */
+	/** 已通过摘要展开入队的项，避免同一项被重复收进区间。 */
 	const sequenced = new Set<Component>();
 	for (const child of container.children) {
 		if (child instanceof ToolRunSummary) {
-			// 按原始顺序展开：执行中的行在摘要下方，只展开 children 会把顺序颠倒。
+			// 按原始顺序展开：重扫从区间开头重新判定吸收范围。
 			for (const item of child.sequence) {
 				flat.push(item);
 				sequenced.add(item);
@@ -652,11 +688,10 @@ export function groupSilentTurns(
 			continue;
 		}
 
-		// 执行中的工具段留在摘要外，其余项（含并行调用里先结束的）一并收成摘要行。
-		const absorbed = region.items.filter((item) => !isRunningSegment(item));
-		const running = region.items.filter(isRunningSegment);
+		// 执行中的调用与已结束的一起收进摘要：从第一帧起就只有一行。
+		const absorbed = region.items;
 		if (countedSegments(absorbed) === 0) {
-			// 还没有已完成的调用可摘要：整段保持原样，露出执行中的行。
+			// 区间里只有静默轮次或 edit / write：没有可摘要的普通工具段。
 			next.push(...region.items);
 			index = region.end - 1;
 			continue;
@@ -672,7 +707,7 @@ export function groupSilentTurns(
 				: undefined;
 		const thoughtFor = options.thoughtMsFor ?? thoughtFromMessage;
 		const thoughtMs = extraThought ? thoughtFor(extraThought) : undefined;
-		// 区间与吸收内容都没变才复用：执行中的行刚结束时要把它纳入摘要。
+		// 区间与吸收内容都没变才复用；有调用刚开始或刚结束时不重建。
 		const piHidden = mode.hideThinkingBlock === true;
 		let summary: ToolRunSummary;
 		if (reused && sameItems(reused.sequence, region.items) && sameItems(reused.children, absorbed)) {
@@ -695,8 +730,7 @@ export function groupSilentTurns(
 		next.push(summary);
 		// 耗时已在摘要行里，收起与展开都不再重复区间内轮次与前置回复各自的标签。
 		clearAbsorbedThoughtLabels(absorbed);
-		if (extraThought) clearThoughtLabel(extraThought);
-		next.push(...running);
+		if (extraThought && !isStreaming(extraThought)) clearThoughtLabel(extraThought);
 		index = region.end - 1;
 	}
 
@@ -826,14 +860,54 @@ function absorbReplyThought(
 	above.setTrailingThought(assistant);
 }
 
-/** 刚结束那条消息对应的助手组件：`message_end` 时它是容器里最后一个助手组件。 */
+/**
+ * 刚结束那条消息对应的助手组件：`message_end` 时它是时间线上最后一个助手组件。
+ *
+ * 静默轮次在 `message_end` 之前就被收进摘要（工具行在流式途中创建），所以还要往
+ * 摘要自己的原始顺序里找；耗时记在它身上，摘要行才拿得到这一轮的时间。
+ */
 function lastAssistantChild(mode: GroupableMode): Component | undefined {
 	const children = mode.chatContainer?.children;
 	if (!Array.isArray(children)) return undefined;
 	for (let index = children.length - 1; index >= 0; index--) {
-		if (children[index] instanceof AssistantMessageComponent) return children[index];
+		const child = children[index];
+		if (child instanceof AssistantMessageComponent) return child;
+		if (!(child instanceof ToolRunSummary)) continue;
+		for (let item = child.sequence.length - 1; item >= 0; item--) {
+			const nested = child.sequence[item];
+			if (nested instanceof AssistantMessageComponent) return nested;
+		}
 	}
 	return undefined;
+}
+
+/**
+ * 流式消息里值得重扫的两种变化：新出现的工具调用，以及第一次出现的正文。
+ *
+ * 工具调用一出现就把工具行收进摘要；正文一出现则把这条消息从区间里拆出去，
+ * 让它渲染在摘要行之上——否则正文会落到摘要下面。
+ */
+function noteStreamingChange(
+	event: unknown,
+	seen: { toolCalls: Set<string>; sawText: boolean },
+): boolean {
+	const message = (
+		event as { message?: { content?: Array<{ type?: string; id?: string; text?: string }> } }
+	).message;
+	if (!Array.isArray(message?.content)) return false;
+	let changed = false;
+	for (const part of message.content) {
+		if (part?.type === "toolCall" && typeof part.id === "string" && !seen.toolCalls.has(part.id)) {
+			seen.toolCalls.add(part.id);
+			changed = true;
+		}
+		// 与 Pi 判定可见正文一致：只含空白的一段还建不出正文块，不算正文出现。
+		if (!seen.sawText && part?.type === "text" && typeof part.text === "string" && part.text.trim() !== "") {
+			seen.sawText = true;
+			changed = true;
+		}
+	}
+	return changed;
 }
 
 /** 重新扫描一次：先做单轮聚合，再做区间摘要。 */
@@ -861,12 +935,22 @@ export function installToolRunGroups(): boolean {
 	const renderSessionItems = (prototype[ORIGINAL_RENDER_SESSION_ITEMS] ??=
 		prototype.renderSessionItems) as NonNullable<GroupableMode["renderSessionItems"]>;
 
+	const streaming = { toolCalls: new Set<string>(), sawText: false };
 	prototype.handleEvent = async function (this: GroupableMode, event: unknown) {
 		trackThinking(event);
+		const type = (event as { type?: string } | undefined)?.type;
+		if (type === "message_start") {
+			streaming.toolCalls.clear();
+			streaming.sawText = false;
+		}
 		await handleEvent.call(this, event);
 		finishMessage(this, event);
-		// 工具跑完后才能收成摘要行：执行中保留带实时计时的工具行。
-		if ((event as { type?: string } | undefined)?.type === "tool_execution_end") refreshToolRuns(this);
+		// 工具行一出现在容器里就收进摘要：执行中同样只有一行，不会先铺开再收起。
+		// 正文出现时也要重扫一次，把消息从区间里拆出来。
+		const changed = type === "message_update" && noteStreamingChange(event, streaming);
+		if (changed || type === "tool_execution_start" || type === "tool_execution_end") {
+			refreshToolRuns(this);
+		}
 	};
 
 	prototype.renderSessionItems = function (this: GroupableMode, ...args: unknown[]) {
