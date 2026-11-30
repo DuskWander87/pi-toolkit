@@ -154,19 +154,77 @@ check("行首无内边距时仍插入并回收行尾空格", () => {
 	assert.equal(visibleWidth(prefixed), visibleWidth(line));
 });
 
-check("用户消息不再铺背景色", () => {
+check("用户消息保留主题底色，底纹铺满整行", () => {
 	for (const text of ["hello world", "```ts\nconst a = 1;\n```"]) {
 		for (const line of new UserMessageComponent(text, getMarkdownTheme(), 1).render(40)) {
-			assert.ok(!/\x1b\[(?:4[0-7]|10[0-7]|48;|49m)/.test(line), JSON.stringify(line));
+			assert.ok(line.includes("\x1b[48;"), JSON.stringify(line));
+			assert.ok(line.endsWith("\x1b[49m"), JSON.stringify(line));
+			assert.equal(visibleWidth(line), 40, JSON.stringify(line));
 		}
 	}
 });
 
-check("去掉背景色后行宽与内容不变", () => {
+check("底纹从标记栏铺起，正文仍在第 2 列", () => {
+	const render = (text: string) => new UserMessageComponent(text, getMarkdownTheme(), 1).render(40);
+	const [first] = render("hello world");
+	// 行首是 OSC 133 分区标记，底色在其后立刻铺开。
+	const body = first!.replace(/^(?:\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))+/, "");
+	assert.ok(body.startsWith("\x1b[48;"), JSON.stringify(first));
+	assert.equal(stripTerminalSequences(first!).trim(), "❯ hello world");
+	const [, second] = render("line1\nline2");
+	assert.equal(contentColumn(stripTerminalSequences(second!)), 2, JSON.stringify(second));
+});
+
+check("保留底色后行宽与内容不变", () => {
 	for (const line of rawLines("hello world", 40)) assert.equal(visibleWidth(line), 40, JSON.stringify(line));
 	const lines = visibleLines("```ts\nconst a = 1;\n```").filter(Boolean);
 	assert.equal(lines[0], "❯ ```ts");
 	assert.ok(lines.includes("const a = 1;"), lines.join("\n"));
+});
+
+check("极窄宽度下代码块不超宽，前缀仍在", () => {
+	const lines = new UserMessageComponent("```ts\nconst a = 1;\n```", getMarkdownTheme(), 1).render(8);
+	for (const line of lines) assert.equal(visibleWidth(line), 8, JSON.stringify(line));
+	assert.equal(stripTerminalSequences(lines[0]!).trim(), "❯ ```ts");
+});
+
+check("窄宽度下围栏与正文的相对缩进不变", () => {
+	const codeIndent = visibleWidth(getMarkdownTheme().codeBlockIndent ?? "  ");
+	for (const width of [10, 20]) {
+		const lines = new UserMessageComponent("```ts\nconst a = 1;\n```", getMarkdownTheme(), 1).render(width).map(stripTerminalSequences);
+		for (const line of lines) assert.equal(visibleWidth(line), width, `${width}: ${JSON.stringify(line)}`);
+		assert.equal(lines[0]!.trim(), "❯ ```ts", `${width}: ${lines.join("|")}`);
+		assert.equal(contentColumn(lines[1]!), 2 + codeIndent, `${width}: ${JSON.stringify(lines[1])}`);
+		const closing = lines.filter((line) => line.trim() !== "").pop();
+		assert.equal(contentColumn(closing!), 2, `${width}: ${JSON.stringify(closing)}`);
+	}
+});
+
+check("终端图片行不算首个内容行，前缀落在其后的文本上", () => {
+	const image = "\x1b]1337;File=inline=1;base64,AAAA\x07";
+	const lines = [image, "hello world   "];
+	const out = prefixFirstContentLine(lines, "❯ ");
+	assert.equal(out[0], image, "图片行被改动");
+	assert.equal(stripTerminalSequences(out[1]!).trim(), "❯ hello world");
+	assert.equal(visibleWidth(out[1]!), visibleWidth(lines[1]!), JSON.stringify(out[1]));
+});
+
+check("切换主题后同一实例重渲染跟随新底纹", () => {
+	const background = (lines: readonly string[]) => lines.map((line) => /\x1b\[48;[0-9;]*m/.exec(line)?.[0]);
+	const component = new UserMessageComponent("hello world", getMarkdownTheme(), 1);
+	const dark = background(component.render(40));
+	assert.ok(dark[0]?.startsWith("\x1b[48;"), JSON.stringify(dark));
+	initTheme("light", false);
+	try {
+		// Pi 切换主题时先 `ui.invalidate()` 再重渲染，缓存必须跟着失效。
+		(component as unknown as { invalidate(): void }).invalidate();
+		const light = background(component.render(40));
+		assert.notEqual(light[0], dark[0], `${dark[0]} -> ${light[0]}`);
+		const fresh = background(new UserMessageComponent("hello world", getMarkdownTheme(), 1).render(40));
+		assert.deepEqual(light, fresh, "同一实例未跟随主题重渲染");
+	} finally {
+		initTheme("dark", false);
+	}
 });
 
 // ---------------------------------------------------------------- 助手与工具标记

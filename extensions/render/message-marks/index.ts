@@ -2,7 +2,8 @@
  * message-marks
  *
  * 2 列左侧标记栏：
- * - 用户消息首行前加 `❯ `，其余行缩进对齐，便于区分用户输入与模型输出
+ * - 用户消息首行前加 `❯ `，其余行缩进对齐；主题的 `userMessageBg` 底纹铺满整行，
+ *   用户输入与模型输出一眼可分
  * - 助手消息首个文本块首行前加 `● `，其余行（含思考块）对齐到第 2 列
  * - 工具调用首行前加 `● `（进行中与成功蓝、失败红），整块对齐到第 2 列
  * - 技能调用与工具行同一套标记栏：去掉背景色，首行前加 `● `（蓝）
@@ -304,9 +305,9 @@ function markLine(line: string, marker: string): string {
  * 在首个非空可见行的行首插入前缀，其后各行缩进等量空格，使所有内容从同一列开始。
  * 前缀替换 Markdown 的左侧内边距，并从行尾等量回收空格，保持整行宽度不变。
  */
-export function prefixFirstContentLine(lines: string[], prefix: string): string[] {
+export function prefixFirstContentLine(lines: readonly string[], prefix: string): string[] {
 	const index = lines.findIndex((line) => stripTerminalSequences(line).trim() !== "");
-	if (index === -1) return lines;
+	if (index === -1) return [...lines];
 
 	const line = lines[index];
 	const start = leadingSequenceLength(line);
@@ -323,7 +324,10 @@ export function prefixFirstContentLine(lines: string[], prefix: string): string[
 }
 
 /**
- * 接管 UserMessageComponent 的渲染：去掉背景色后加前缀。
+ * 接管 UserMessageComponent 的渲染：保留主题底色，首行加前缀。
+ *
+ * 底色由 Markdown 按 `userMessageBg` 铺满每一行，前缀替换首个内边距空格，
+ * 因此标记栏也落在底色内，整条消息是一条通栏底纹。
  *
  * 原始方法只在首次安装时保存；重复安装（含同进程 `/reload`）用新 wrapper
  * 覆盖旧 wrapper，总是调用同一份原始实现，因此不会叠加。
@@ -335,13 +339,7 @@ export function installUserMessagePrefix(component: typeof UserMessageComponent 
 		const lines = render.call(this, width);
 		const prefix = getSelectListTheme().description(PREFIX);
 		return cachedTransform(this, lines, `${width}\0${prefix}`, (source) =>
-			normalizeBlockSpacing(
-				prefixFirstContentLine(
-					source.map((line) => line.replace(BACKGROUND_SEQUENCE, "")),
-					prefix,
-				),
-				0,
-			),
+			normalizeBlockSpacing(prefixFirstContentLine(source, prefix), 0),
 		);
 	};
 }

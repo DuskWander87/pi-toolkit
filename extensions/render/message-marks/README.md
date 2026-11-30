@@ -47,7 +47,7 @@
 
 ### 用户消息
 
-去掉原来的背景色；代码块首行同样带前缀，围栏与正文的相对缩进不变。
+保留主题的 `userMessageBg` 底纹：底色从第 1 列铺到行尾，标记栏与正文都落在底色内，用户输入与模型输出一眼可分；代码块首行同样带前缀，围栏与正文的相对缩进不变。
 
 ### 助手消息
 
@@ -117,7 +117,7 @@ pi remove ./pi-toolkit/extensions/render/message-marks    # 卸载
 
 包装导出的组件原型，Pi 没有普通消息的渲染钩子（`registerMessageRenderer` 只处理 `custom` 消息）：
 
-- `UserMessageComponent.render`：去背景色 + 首行前缀
+- `UserMessageComponent.render`：保留主题底色 + 首行前缀
 - `AssistantMessageComponent.render`：整条消息对齐 + 首个文本块圆点
 - `ToolExecutionComponent.render`：整块对齐 + 状态圆点
 - `SkillInvocationMessageComponent.render`：去背景色 + 整块对齐 + 圆点
