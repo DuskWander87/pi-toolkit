@@ -4,9 +4,10 @@
  * 2 列左侧标记栏：
  * - 用户消息首行前加 `❯ `，其余行缩进对齐；主题的 `userMessageBg` 底纹铺满整行，
  *   用户输入与模型输出一眼可分
- * - 助手消息首个文本块首行前加 `● `，其余行（含思考块）对齐到第 2 列
- * - 工具调用首行前加 `● `（进行中与成功蓝、失败红），整块对齐到第 2 列
- * - 技能调用与工具行同一套标记栏：去掉背景色，首行前加 `● `（蓝）
+ * - 助手消息首个文本块首行前加 `● `（深色底纯白、浅色底近黑），其余行（含思考块）
+ *   对齐到第 2 列
+ * - 工具调用首行前加 `● `（进行中与成功绿、失败红），整块对齐到第 2 列
+ * - 技能调用与工具行同一套标记栏：去掉背景色，首行前加 `● `（绿）
  * - 块与块之间统一留 1 行空行，不叠加 Pi 的 `Spacer(1)` 与组件自身的首尾留白
  * - 输入框首行以 `❯ ` 起头，多行输入在等宽空白后对齐，行首的斜杠命令与下拉选中行同色
  *
@@ -48,8 +49,12 @@ const PREFIX = "❯ ";
 const MARKER = "●";
 /** 标记栏宽度：圆点占第 1 列，第 2 列为空格。 */
 const GUTTER = 2;
-/** 成功工具的圆点颜色：主题没有蓝色令牌，取固定蓝。 */
-export const SUCCESS_MARKER_COLOR: Color = { kind: "rgb", r: 86, g: 156, b: 214 };
+/** 助手文本块的圆点颜色：深色底上纯白，比正文的灰白更亮一档。 */
+export const ASSISTANT_MARKER_COLOR: Color = { kind: "rgb", r: 255, g: 255, b: 255 };
+/** 浅色底上的助手圆点：近黑。纯白画在浅底上会与背景融在一起。 */
+export const ASSISTANT_MARKER_COLOR_LIGHT: Color = { kind: "rgb", r: 20, g: 22, b: 24 };
+/** 工具行的圆点颜色：进行中与成功同色。主题的 `success` 偏淡，这里取固定绿。 */
+export const SUCCESS_MARKER_COLOR: Color = { kind: "rgb", r: 78, g: 186, b: 101 };
 /** 原型上保存的原始 `render`：`/reload` 重新安装时新 wrapper 仍调用它，不叠加。 */
 const ORIGINAL_USER = Symbol.for("pi-toolkit.message-marks.user.original");
 const ORIGINAL_ASSISTANT = Symbol.for("pi-toolkit.message-marks.assistant.original");
@@ -344,17 +349,22 @@ export function installUserMessagePrefix(component: typeof UserMessageComponent 
 	};
 }
 
-/** 助手文本块的圆点，与 `❯` 同色。 */
+/**
+ * 助手文本块的圆点：深色底纯白、浅色底近黑，两者都比正文字色更显眼一档。
+ * 固定 RGB 在浅底上会消失，所以按主题的 `appearance` 分两档。
+ */
 function assistantMarker(): string {
-	return getSelectListTheme().description(MARKER);
+	if (!activeTheme) return MARKER;
+	const color = activeTheme.appearance === "light" ? ASSISTANT_MARKER_COLOR_LIGHT : ASSISTANT_MARKER_COLOR;
+	return activeTheme.style(MARKER, { fg: color });
 }
 
-/** 成功状态的圆点：主题没有蓝色令牌，取固定蓝。 */
+/** 工具行的圆点：进行中与成功同为绿色。 */
 function successMarker(): string {
 	return activeTheme ? activeTheme.style(MARKER, { fg: SUCCESS_MARKER_COLOR }) : MARKER;
 }
 
-/** 工具行首圆点，颜色随执行状态：进行中与成功蓝，失败红。 */
+/** 工具行首圆点，颜色随执行状态：进行中与成功绿，失败红。 */
 function toolMarker(component: ToolInternals): string {
 	if (component.result?.isError) return activeTheme?.fg("error", MARKER) ?? MARKER;
 	return successMarker();
@@ -483,7 +493,7 @@ export function installGutter(component: { prototype: object }, symbol: symbol, 
 
 /**
  * 接管 SkillInvocationMessageComponent 的渲染：去掉 Box 的背景色，
- * 与工具行一样对齐标记栏、首行加蓝色圆点。
+ * 与工具行一样对齐标记栏、首行加绿色圆点。
  */
 export function installSkillMark(
 	component: typeof SkillInvocationMessageComponent = SkillInvocationMessageComponent,
@@ -600,7 +610,7 @@ export default function (pi: ExtensionAPI) {
 	installMessageMarks();
 	pi.on("session_start", (_event, ctx) => {
 		if (!ctx.hasUI) return;
-		// 主题代理跨主题切换有效，工具圆点的红/蓝由它取当前主题色。
+		// 主题代理跨主题切换有效，助手与工具圆点的颜色由它取。
 		activeTheme = ctx.ui.theme;
 		ctx.ui.setEditorComponent((tui, editorTheme, keybindings) => new PromptPrefixEditor(tui, editorTheme, keybindings));
 	});

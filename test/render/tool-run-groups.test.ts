@@ -14,6 +14,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Text, stripTerminalSequences } from "@earendil-works/pi-tui";
 import extend, {
+	TOOL_MARKER_COLOR,
 	ToolRunGroup,
 	ToolRunSummary,
 	applyThoughtLabel,
@@ -30,6 +31,7 @@ import extend, {
 	thoughtLabel,
 	trackThinking,
 } from "../../extensions/render/tool-run-groups/index.ts";
+import { SUCCESS_MARKER_COLOR } from "../../extensions/render/message-marks/index.ts";
 import { check, finish as finishSuite } from "../harness.ts";
 
 initTheme("dark", false);
@@ -953,6 +955,43 @@ check("并行时子行取发起顺序里的第一条调用", () => {
 	const lines = plain(summariesOf(mode)[0]!.render(WIDTH));
 	assert.equal(lines.length, 3, JSON.stringify(lines));
 	assert.equal(lines[2]!.trimStart(), '└ bash command="npm test"');
+});
+
+check("子行圆点与 message-marks 的工具圆点同色", () => {
+	// 两个扩展可单独安装，各自持有一份绿色；改一处必须同步另一处。
+	assert.deepEqual(TOOL_MARKER_COLOR, SUCCESS_MARKER_COLOR);
+});
+
+check("收起态子行：行首圆点绿色，正文 dim", () => {
+	const theme = {
+		fg: (token: string, text: string) => `<${token}>${text}</>`,
+		style: (text: string, options: { fg?: { r: number; g: number; b: number } }) =>
+			options.fg ? `<rgb(${options.fg.r},${options.fg.g},${options.fg.b})>${text}</>` : text,
+		getFgAnsi: () => "",
+	};
+	const install = (value: unknown) =>
+		extend({
+			on(_event: string, handler: (...args: any[]) => void) {
+				handler({}, { hasUI: true, ui: { theme: value, setEditorComponent() {} } });
+			},
+		} as any);
+	try {
+		install(theme);
+		const running = bashRow("c1", "npm test");
+		// `message-marks` 在主行首插的圆点：直接用带圆点的一行模拟它的渲染结果。
+		running.render = (() => ["● bash npm test"]) as never;
+		const mode = fakeMode([assistantRow({}), running]);
+		groupToolRuns(mode);
+		groupSilentTurns(mode);
+
+		assert.equal(
+			summariesOf(mode)[0]!.render(WIDTH)[2],
+			"<dim>  └ </><rgb(78,186,101)>●</><dim> bash npm test</>",
+		);
+	} finally {
+		// 透传主题：后续断言看到的仍是纯文本。
+		install({ fg: (_token: string, text: string) => text, style: (text: string) => text, getFgAnsi: () => "" });
+	}
 });
 
 check("执行中重扫不拆散已有摘要，展开状态跟到新实例", () => {

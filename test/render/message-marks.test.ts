@@ -33,6 +33,8 @@ import {
 	type TUI,
 } from "@earendil-works/pi-tui";
 import extend, {
+	ASSISTANT_MARKER_COLOR,
+	ASSISTANT_MARKER_COLOR_LIGHT,
 	PromptPrefixEditor,
 	SUCCESS_MARKER_COLOR,
 	installAssistantMarks,
@@ -231,17 +233,16 @@ check("切换主题后同一实例重渲染跟随新底纹", () => {
 const WIDTH = 46;
 
 /** 运行一次默认导出，拿到 `session_start` 里的主题代理并装好三处接管。 */
-extend({
-	on(_event: string, handler: (...args: any[]) => void) {
-		handler({}, { hasUI: true, ui: { theme: testTheme, setEditorComponent() {} } });
-	},
-} as any);
+function installTheme(theme: unknown): void {
+	extend({
+		on(_event: string, handler: (...args: any[]) => void) {
+			handler({}, { hasUI: true, ui: { theme, setEditorComponent() {} } });
+		},
+	} as any);
+}
 
-extend({
-	on(_event: string, handler: (...args: any[]) => void) {
-		handler({}, { hasUI: true, ui: { theme: testTheme, setEditorComponent() {} } });
-	},
-} as any);
+installTheme(testTheme);
+installTheme(testTheme);
 
 function assistantComponent(content: unknown[], hideThinking = true): AssistantMessageComponent {
 	return new AssistantMessageComponent(
@@ -334,6 +335,29 @@ check("没有文本块的助手消息不加圆点", () => {
 	assert.ok(!lines.some((line) => line.includes("●")), lines.join("\n"));
 });
 
+check("助手圆点为纯白，不再跟随正文字色", () => {
+	const lines = assistantLines([{ type: "text", text: "一段话。" }]);
+	const marker = testTheme.style("●", { fg: ASSISTANT_MARKER_COLOR });
+	assert.ok(lines.some((line) => line.includes(marker)), JSON.stringify(plain(lines)));
+	assert.notEqual(marker, getSelectListTheme().description("●"), "应与正文的灰白区分开");
+});
+
+check("工具圆点取固定绿 rgb(78,186,101)", () => {
+	assert.deepEqual(SUCCESS_MARKER_COLOR, { kind: "rgb", r: 78, g: 186, b: 101 });
+});
+
+check("浅色主题下助手圆点转为近黑，不与浅底融在一起", () => {
+	installTheme({ ...testTheme, appearance: "light" });
+	try {
+		const lines = assistantLines([{ type: "text", text: "一段话。" }]);
+		const marker = testTheme.style("●", { fg: ASSISTANT_MARKER_COLOR_LIGHT });
+		assert.ok(lines.some((line) => line.includes(marker)), JSON.stringify(plain(lines)));
+		assert.notEqual(marker, testTheme.style("●", { fg: ASSISTANT_MARKER_COLOR }), "浅色底不能沿用纯白");
+	} finally {
+		installTheme(testTheme);
+	}
+});
+
 check("重复安装不叠加助手圆点", () => {
 	const lines = plain(assistantLines([{ type: "text", text: "一段话。" }]));
 	const row = lines.findIndex((line) => line.includes("一段话"));
@@ -348,7 +372,7 @@ check("重复安装后的输出与单次安装一致", () => {
 	assert.deepEqual(plain(assistantLines(content)), before);
 });
 
-check("工具行首圆点成功为蓝色", () => {
+check("工具行首圆点成功为绿色", () => {
 	const lines = toolLines({ content: [], isError: false, durationMs: 12 });
 	const marker = testTheme.style("●", { fg: SUCCESS_MARKER_COLOR });
 	assert.ok(lines.some((line) => line.includes(marker)), JSON.stringify(plain(lines)));
@@ -362,7 +386,7 @@ check("工具行首圆点失败为红色", () => {
 	assert.ok(lines[row]!.includes(marker), JSON.stringify(plain(lines)[row]));
 });
 
-check("运行中的工具行首圆点与成功同为蓝色", () => {
+check("运行中的工具行首圆点与成功同为绿色", () => {
 	const lines = toolLines();
 	const marker = testTheme.style("●", { fg: SUCCESS_MARKER_COLOR });
 	const row = lines.findIndex((line) => stripTerminalSequences(line).includes("●"));
@@ -566,7 +590,7 @@ check("系统类组件左缘对齐到第 2 列", () => {
 	bash.setComplete(0, false);
 });
 
-check("skill 调用与工具行同一套标记栏：去背景、首行蓝圆点", () => {
+check("skill 调用与工具行同一套标记栏：去背景、首行绿圆点", () => {
 	const marker = testTheme.style("●", { fg: SUCCESS_MARKER_COLOR });
 	const skill = skillComponent();
 

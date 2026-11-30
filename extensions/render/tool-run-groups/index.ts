@@ -40,6 +40,7 @@ import {
 	Container,
 	stripTerminalSequences,
 	truncateToWidth,
+	type Color,
 	type Component,
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
@@ -59,6 +60,8 @@ const GUTTER_SPACES = " ".repeat(GUTTER);
 const SOLO_TOOLS = new Set(["edit", "write"]);
 /** 第一级至少两个连续工具行才收紧；单条调用由第二级摘要行折叠。 */
 const MIN_RUN = 2;
+/** 摘要子行行首圆点的绿色：与 `message-marks` 的工具圆点同色，两个扩展可单独安装，各自持有。 */
+export const TOOL_MARKER_COLOR: Color = { kind: "rgb", r: 78, g: 186, b: 101 };
 
 /** `session_start` 取得的主题代理：切换主题后仍然跟随。 */
 let activeTheme: Theme | undefined;
@@ -502,7 +505,8 @@ export class ToolRunSummary extends Container {
 	 * 收起态下正在跑的那一条：取第一个还在执行的普通调用自己的调用行，让命令行 / 路径
 	 * 照旧看得见。`edit` / `write` 本来逐条可见，不重复。
 	 *
-	 * 工具行的渲染带底色与它自己的配色，只取文字后统一重新上 dim，不把整块底色搬进来。
+	 * 工具行的渲染带底色与它自己的配色，只取文字后统一重新上 dim，不把整块底色搬进来；
+	 * 行首圆点单独上绿，与展开后的工具圆点同色。
 	 */
 	private runningLine(width: number): string | undefined {
 		for (const child of this.children) {
@@ -513,8 +517,12 @@ export class ToolRunSummary extends Container {
 				.find((line) => line !== "");
 			if (text === undefined) continue;
 			const theme = this.themeSource();
-			const line = `${GUTTER_SPACES}└ ${text}`;
-			return truncateToWidth(theme ? theme.fg("dim", line) : line, width);
+			const lead = theme ? theme.fg("dim", `${GUTTER_SPACES}└ `) : `${GUTTER_SPACES}└ `;
+			// 圆点由 `message-marks` 插在文字前面；没装它时整行按 dim 收尾。
+			const marked = text.startsWith("●");
+			const dot = marked ? (theme ? theme.style("●", { fg: TOOL_MARKER_COLOR }) : "●") : "";
+			const body = text.slice(marked ? 1 : 0);
+			return truncateToWidth(lead + dot + (theme ? theme.fg("dim", body) : body), width);
 		}
 		return undefined;
 	}
