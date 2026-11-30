@@ -154,7 +154,9 @@ check("normalizeShellPath：~ 与 file:// 按 Pi 的规则处理", () => {
 	assert.equal(normalizeShellPath("~"), homedir());
 	assert.equal(normalizeShellPath("~/bin/bash"), join(homedir(), "bin/bash"));
 	assert.equal(normalizeShellPath("/opt/~/bash"), "/opt/~/bash");
-	assert.equal(normalizeShellPath("file:///opt/bash"), fileURLToPath("file:///opt/bash"));
+	// file:// 交给 Node 解包，而 fileURLToPath 按宿主平台解析：Windows 上必须带盘符。
+	const fileUrl = process.platform === "win32" ? "file:///C:/opt/bash" : "file:///opt/bash";
+	assert.equal(normalizeShellPath(fileUrl), fileURLToPath(fileUrl));
 });
 
 check("normalizeWindowsShellPath：Git Bash / MSYS / Cygwin / WSL 盘符换成原生写法", () => {
@@ -167,18 +169,22 @@ check("normalizeWindowsShellPath：Git Bash / MSYS / Cygwin / WSL 盘符换成�
 
 check("normalizeShellPath：win32 分支真的接了盘符转换与 ~\\ 展开", () => {
 	const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+	const setPlatform = (value: string) =>
+		Object.defineProperty(process, "platform", { value, configurable: true });
 	try {
-		Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+		setPlatform("win32");
 		assert.equal(
 			normalizeShellPath("/c/Program Files/Git/bin/bash.exe"),
 			"C:\\Program Files\\Git\\bin\\bash.exe",
 			"Git Bash 写法要转成原生盘符",
 		);
 		assert.equal(normalizeShellPath("~\\bin\\bash.exe"), join(homedir(), "bin\\bash.exe"));
+		// 断言必须在 mock 里做：宿主就是 win32 时，恢复 platform 不会产生「非 win32」状态。
+		setPlatform("linux");
+		assert.equal(normalizeShellPath("/c/tmp/bash"), "/c/tmp/bash", "非 win32 不转换盘符");
 	} finally {
 		Object.defineProperty(process, "platform", real);
 	}
-	assert.equal(normalizeShellPath("/c/tmp/bash"), "/c/tmp/bash", "退出 win32 后不再转换盘符");
 });
 
 await finish();

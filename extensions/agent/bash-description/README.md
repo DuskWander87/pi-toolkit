@@ -6,14 +6,16 @@
 
 ## 效果
 
+![执行中的摘要行用 description 顶替计数](../../../assets/bash-description-running.png)
+
 ```text
 只有本扩展：界面上没有变化，bash 的参数里多了一条 description
 
 与 tool-run-groups、minimal-tools 一起装：
 
   执行中
-    Thought for 4s, running 全仓检索 C 端指标名并查看打点相关提交历史
-    └ bash command="rg -l -i 'clink|fulfillment' …"
+    Thought for 4s, running 搜索源码中的 TODO 标记
+    └ bash command="rg -n TODO src"
 
   结束后（回到计数，失败照旧标红）
     Thought for 27s, ran 1 read call, 8 bash commands

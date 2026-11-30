@@ -116,8 +116,8 @@ check("摘要带思考耗时时四舍五入到秒", () => {
 
 check("执行中：bash 的 description 充当任务标题，结束后回到计数", () => {
 	const running = toolRow("bash", "c2", {
-		command: "rg -l clink",
-		description: "全仓检索 C 端指标名",
+		command: "rg -n TODO src",
+		description: "搜索源码中的 TODO 标记",
 	});
 	markExecutionStart("c2", Date.now() - ACTIVITY_DELAY_MS - 1);
 	const mode = fakeMode([finishedBash("c1", "ls"), running]);
@@ -125,9 +125,9 @@ check("执行中：bash 的 description 充当任务标题，结束后回到计�
 	groupSilentTurns(mode);
 
 	let lines = plain(summariesOf(mode)[0]!.render(WIDTH));
-	assert.equal(lines[1]!.trimStart(), "running 全仓检索 C 端指标名", "有描述时用描述代替工具计数");
+	assert.equal(lines[1]!.trimStart(), "running 搜索源码中的 TODO 标记", "有描述时用描述代替工具计数");
 	assert.ok(
-		lines[2]!.trimStart().startsWith('└ bash command="rg -l clink"'),
+		lines[2]!.trimStart().startsWith('└ bash command="rg -n TODO src"'),
 		`子行仍是那条调用：${lines[2]}`,
 	);
 
@@ -180,7 +180,7 @@ check("执行中：只有正在跑的那条调用能提供标题", () => {
 check("执行中：多条并发时摘要行回到聚合计数，与 └ 子行指向同一批调用", () => {
 	const mode = fakeMode([
 		toolRow("read", "c1", { path: "src/app.ts" }),
-		toolRow("bash", "c2", { command: "rg -l clink", description: "全仓检索指标名" }),
+		toolRow("bash", "c2", { command: "rg -n TODO src", description: "搜索源码中的 TODO 标记" }),
 	]);
 	markExecutionStart("c1", Date.now() - ACTIVITY_DELAY_MS - 1);
 	markExecutionStart("c2", Date.now() - ACTIVITY_DELAY_MS - 1);
@@ -202,7 +202,7 @@ check("执行中：多条并发时摘要行回到聚合计数，与 └ 子行�
 check("执行中：两条 bash 同时跑也不给单条描述", () => {
 	const mode = fakeMode([
 		toolRow("bash", "c1", { command: "ls", description: "看目录" }),
-		toolRow("bash", "c2", { command: "rg -l clink", description: "全仓检索指标名" }),
+		toolRow("bash", "c2", { command: "rg -n TODO src", description: "搜索源码中的 TODO 标记" }),
 	]);
 	markExecutionStart("c1", Date.now() - ACTIVITY_DELAY_MS - 1);
 	markExecutionStart("c2", Date.now() - ACTIVITY_DELAY_MS - 1);
@@ -2102,7 +2102,7 @@ check("执行中：开始时间由事件记录，结束事件清掉", async () =
 	let row: ToolExecutionComponent | undefined;
 	const createRow = (event: { type?: string; [key: string]: unknown }) => {
 		if (event.type !== "tool_execution_start") return undefined;
-		row = toolRow("bash", String(event.toolCallId), { command: "rg -l clink", description: "全仓检索指标名" });
+		row = toolRow("bash", String(event.toolCallId), { command: "rg -n TODO src", description: "搜索源码中的 TODO 标记" });
 		return row;
 	};
 	const mode = fakeMode([]);
@@ -2113,20 +2113,20 @@ check("执行中：开始时间由事件记录，结束事件清掉", async () =
 				type: "tool_execution_start",
 				toolCallId: "e1",
 				toolName: "bash",
-				args: { command: "rg -l clink", description: "全仓检索指标名" },
+				args: { command: "rg -n TODO src", description: "搜索源码中的 TODO 标记" },
 			},
 		],
 		createRow,
 	);
 	assert.equal(
 		bashDescription(asRow(row!), Date.now() + ACTIVITY_DELAY_MS),
-		"全仓检索指标名",
+		"搜索源码中的 TODO 标记",
 		"wrapper 在 tool_execution_start 记下了开始时间",
 	);
 
 	// 摘要行读的是同一份记录：把开始时间提到阈值之前，验证渲染路径。
 	markExecutionStart("e1", Date.now() - ACTIVITY_DELAY_MS - 1);
-	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "running 全仓检索指标名");
+	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "running 搜索源码中的 TODO 标记");
 
 	await dispatchEvents(mode, [{ type: "tool_execution_end", toolCallId: "e1", toolName: "bash", result: {} }], createRow);
 	assert.equal(

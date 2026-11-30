@@ -67,7 +67,7 @@
 |---|---|
 | 收起，有思考耗时 | `Thought for 28s, ran 8 bash commands` |
 | 收起，无思考耗时 | `ran 8 bash commands` |
-| 还在执行 | `running 8 bash commands`；装了 `bash-description`、只有这一条调用在跑、模型为它填了描述、且已跑满 1.5 秒时改用描述，如 `running 全仓检索 C 端指标名`。有思考耗时则在前面加 `Thought for 3s, `。下一行 `└ bash command="npm test"` |
+| 还在执行 | `running 8 bash commands`；装了 `bash-description`、只有这一条调用在跑、模型为它填了描述、且已跑满 1.5 秒时改用描述，如 `running 搜索源码中的 TODO 标记`。有思考耗时则在前面加 `Thought for 3s, `。下一行 `└ bash command="npm test"` |
 | 有失败 | 在末尾追加 ` · 1 failed`，只有这一段标红，摘要正文保持 dim |
 
 执行中的调用一并计入摘要：自第一个调用出现起就是一行，并行调用中先结束的一条不另起一行，也不提前转为完成时。
