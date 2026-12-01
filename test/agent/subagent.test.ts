@@ -996,6 +996,28 @@ check("renderResult：并行模式每个 agent 一行", () => {
 	assert.ok(text.includes("第二条结论"), text);
 });
 
+check("renderResult：并行收起时每个 agent 的 token 用量跟着自己那行", () => {
+	const text = render(
+		subagentTool.renderResult(
+			{
+				details: {
+					mode: "parallel",
+					results: [
+						taskResult({ agent: "scout", usage: { ...emptyUsage(), input: 1200, output: 300 } }),
+						taskResult({ agent: "planner", usage: { ...emptyUsage(), input: 800, output: 100 } }),
+					],
+				},
+				content: [],
+			},
+			{ expanded: false },
+			renderTheme,
+		),
+	);
+	const lines = text.split("\n");
+	assert.ok(lines[0]!.includes("↑1.2k") && lines[0]!.includes("↓300"), text);
+	assert.ok(lines[1]!.includes("↑800") && lines[1]!.includes("↓100"), text);
+});
+
 check("工具描述：带上 agent 清单，模型才知道什么时候派谁", () => {
 	assert.ok(subagentTool.description.includes("Available agents"), subagentTool.description);
 	assert.ok(subagentTool.description.includes("explore"), subagentTool.description);

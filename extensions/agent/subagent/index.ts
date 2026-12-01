@@ -20,6 +20,9 @@ import {
 	runAgent,
 } from "./run.ts";
 
+/** 工具名。tool-run-groups 的 `SOLO_TOOLS` 按它决定这条调用是否逐条可见，改名要一起改。 */
+export const TOOL_NAME = "subagent";
+
 const MAX_PARALLEL_TASKS = 8;
 const MAX_CONCURRENCY = 4;
 
@@ -157,7 +160,7 @@ const SubagentParams = Type.Object({
 
 export default function (pi: ExtensionAPI) {
 	pi.registerTool({
-		name: "subagent",
+		name: TOOL_NAME,
 		label: "Subagent",
 		description: buildDescription(discoverAgents(process.cwd()).agents),
 		promptGuidelines: PROMPT_GUIDELINES,
@@ -166,8 +169,8 @@ export default function (pi: ExtensionAPI) {
 		// 工具描述是静态的，定义目录却会变；活跃工具集变化时把清单重写一遍，
 		// 模型才能看到磁盘上新增的 agent。
 		prepareLoadout(loadout) {
-			if (!loadout.declared.some((tool) => tool.name === "subagent")) return undefined;
-			return { descriptions: { subagent: buildDescription(discoverAgents(process.cwd()).agents) } };
+			if (!loadout.declared.some((tool) => tool.name === TOOL_NAME)) return undefined;
+			return { descriptions: { [TOOL_NAME]: buildDescription(discoverAgents(process.cwd()).agents) } };
 		},
 
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
@@ -364,7 +367,9 @@ export default function (pi: ExtensionAPI) {
 
 			const lines = details.results.map((task) => {
 				const body = isFailed(task) ? (task.error ?? "(失败)") : preview(task.output, 100);
-				return `${statusMark(task, theme)} ${theme.fg("accent", task.agent)} ${theme.fg("toolOutput", body)}`;
+				const usage = formatUsage(task.usage);
+				// 用量跟随它自己的那一行：收起态也看得到每个子代理花了多少 token。
+				return `${statusMark(task, theme)} ${theme.fg("accent", task.agent)} ${theme.fg("toolOutput", body)}${usage ? ` ${theme.fg("dim", usage)}` : ""}`;
 			});
 			return new Text(lines.join("\n"), 0, 0);
 		},

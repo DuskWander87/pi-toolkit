@@ -37,6 +37,7 @@ import extend, {
 } from "../../extensions/render/tool-run-groups/index.ts";
 import { SUCCESS_MARKER_COLOR } from "../../extensions/render/message-marks/index.ts";
 import { TOOL_NAME as SKILL_TOOL_NAME } from "../../extensions/agent/skill-tool/index.ts";
+import { TOOL_NAME as SUBAGENT_TOOL_NAME } from "../../extensions/agent/subagent/index.ts";
 import { check, finish as finishSuite } from "../harness.ts";
 
 initTheme("dark", false);
@@ -107,6 +108,8 @@ check("逐条可见的工具与单条调用不聚合", () => {
 	assert.equal(isGroupable(["write", "read"]), false);
 	// 跨扩展契约：skill-tool 改名而这里没跟时，主动加载会静默被聚合回摘要行。
 	assert.equal(isGroupable([SKILL_TOOL_NAME, "bash"]), false);
+	// 子代理的 token 用量与输出只在它自己的结果行上，收进摘要就没了。
+	assert.equal(isGroupable([SUBAGENT_TOOL_NAME, "bash"]), false);
 	assert.equal(isGroupable(["bash"]), false);
 	assert.equal(isGroupable(["bash", "grep"]), true);
 });
@@ -1616,6 +1619,33 @@ check("只有一次 skill 调用时不生成摘要行", () => {
 
 	assert.equal(summariesOf(mode).length, 0);
 	assert.equal(mode.chatContainer.children.includes(skill), true);
+});
+
+check("subagent 调用不并入摘要行，子代理行始终可见", () => {
+	const subagent = finish(toolRow(SUBAGENT_TOOL_NAME, "a1", { agent: "scout" }));
+	const mode = fakeMode([assistantRow({}), subagent, finishedBash("c1", "ls"), finishedBash("c2", "pwd")]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	const summaries = summariesOf(mode);
+	assert.equal(summaries.length, 1);
+	const lines = plain(summaries[0]!.render(WIDTH));
+	// 摘要行只统计普通调用，子代理的 token 与输出在下面逐条显示。
+	assert.equal(lines[1]!.trimStart(), "ran 2 bash commands");
+	assert.ok(
+		lines.some((line) => line.includes('agent="scout"')),
+		JSON.stringify(lines),
+	);
+});
+
+check("只有一次 subagent 调用时不生成摘要行", () => {
+	const subagent = finish(toolRow(SUBAGENT_TOOL_NAME, "a1", { agent: "scout" }));
+	const mode = fakeMode([assistantRow({}), subagent]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	assert.equal(summariesOf(mode).length, 0);
+	assert.equal(mode.chatContainer.children.includes(subagent), true);
 });
 
 check("重复折叠复用实例并保留展开状态", () => {
