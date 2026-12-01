@@ -36,6 +36,7 @@ import extend, {
 	trackThinking,
 } from "../../extensions/render/tool-run-groups/index.ts";
 import { SUCCESS_MARKER_COLOR } from "../../extensions/render/message-marks/index.ts";
+import { TOOL_NAME as SKILL_TOOL_NAME } from "../../extensions/agent/skill-tool/index.ts";
 import { check, finish as finishSuite } from "../harness.ts";
 
 initTheme("dark", false);
@@ -101,9 +102,11 @@ check("按首次出现顺序汇总，bash 用 command 作量词", () => {
 	assert.equal(summarize(["grep", "find", "ls"]), "1 grep call, 1 find call, 1 ls call");
 });
 
-check("edit / write 与单条调用不聚合", () => {
+check("逐条可见的工具与单条调用不聚合", () => {
 	assert.equal(isGroupable(["bash", "edit"]), false);
 	assert.equal(isGroupable(["write", "read"]), false);
+	// 跨扩展契约：skill-tool 改名而这里没跟时，主动加载会静默被聚合回摘要行。
+	assert.equal(isGroupable([SKILL_TOOL_NAME, "bash"]), false);
 	assert.equal(isGroupable(["bash"]), false);
 	assert.equal(isGroupable(["bash", "grep"]), true);
 });
@@ -1586,6 +1589,33 @@ check("edit / write 参与区间但不被摘要行代表，收起时逐条渲染
 		lines.some((line) => line.includes("path=\"a.ts\"")),
 		JSON.stringify(lines),
 	);
+});
+
+check("skill 调用不并入摘要行，技能名始终可见", () => {
+	const skill = finish(toolRow("skill", "s1", { name: "write" }));
+	const mode = fakeMode([assistantRow({}), skill, finishedBash("c1", "ls"), finishedBash("c2", "pwd")]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	const summaries = summariesOf(mode);
+	assert.equal(summaries.length, 1);
+	const lines = plain(summaries[0]!.render(WIDTH));
+	// 摘要行只统计普通调用，技能加载在下面逐条显式。
+	assert.equal(lines[1]!.trimStart(), "ran 2 bash commands");
+	assert.ok(
+		lines.some((line) => line.includes('name="write"')),
+		JSON.stringify(lines),
+	);
+});
+
+check("只有一次 skill 调用时不生成摘要行", () => {
+	const skill = finish(toolRow("skill", "s1", { name: "write" }));
+	const mode = fakeMode([assistantRow({}), skill]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	assert.equal(summariesOf(mode).length, 0);
+	assert.equal(mode.chatContainer.children.includes(skill), true);
 });
 
 check("重复折叠复用实例并保留展开状态", () => {

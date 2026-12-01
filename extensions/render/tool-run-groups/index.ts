@@ -4,12 +4,12 @@
  * 两级聚合，把工具调用收成摘要行。
  *
  * 第一级——单轮工具行 `ToolRunGroup`：同一轮助手回复里连续且都已结束的工具行收成
- * 一行，`edit` / `write` 不参与，单条调用留给区间摘要行。
+ * 一行，`edit` / `write` / `skill` 不参与，单条调用留给区间摘要行。
  *
  * 第二级——区间摘要 `ToolRunSummary`：一段工具调用只留一行摘要，耗时按轮累加。
  * 带正文的回复是硬边界：正文先于摘要行渲染，它之后的思考与工具调用另起一行摘要，
- * 不并入上面那一行；被中断或报错的轮次同样是硬边界。`edit` / `write` 行参与区间，
- * 但摘要行不统计它们，收起时仍逐条渲染——改动永远看得到。
+ * 不并入上面那一行；被中断或报错的轮次同样是硬边界。`edit` / `write` / `skill` 行参与区间，
+ * 但摘要行不统计它们，收起时仍逐条渲染——改动与技能加载永远看得到。
  *
  * 收起时思考正文不占行：摘要行已经统计过耗时，区间内的静默轮次、区间前那条带正文
  * 的回复、区间之后那条收尾回复都只留正文；收尾回复没有工具调用，耗时同样并进上方
@@ -56,8 +56,8 @@ const ORIGINAL_SET_THINKING_LABEL = Symbol.for("pi-toolkit.tool-run-groups.set-t
 /** 摘要行缩进量，与 message-marks 的标记栏同宽，使正文从同一列开始。 */
 const GUTTER = 2;
 const GUTTER_SPACES = " ".repeat(GUTTER);
-/** 改动类工具必须逐条可见。 */
-const SOLO_TOOLS = new Set(["edit", "write"]);
+/** 改动和技能加载都是用户要知道的信息，必须逐条可见。 */
+const SOLO_TOOLS = new Set(["edit", "write", "skill"]);
 /** 第一级至少两个连续工具行才收紧；单条调用由第二级摘要行折叠。 */
 const MIN_RUN = 2;
 /**
@@ -152,7 +152,7 @@ export function summarize(toolNames: readonly string[]): string {
 		.join(", ");
 }
 
-/** 是否值得聚合：至少两个调用，且不含 `edit` / `write`。执行状态由调用方判断。 */
+/** 是否值得聚合：至少两个调用，且不含逐条可见的工具。执行状态由调用方判断。 */
 export function isGroupable(toolNames: readonly string[]): boolean {
 	return toolNames.length >= MIN_RUN && toolNames.every((name) => !SOLO_TOOLS.has(name));
 }
@@ -455,7 +455,7 @@ export interface ToolRunSummaryOptions {
  *
  * 带可见文本的助手消息是区间边界：正文在摘要行之前渲染，不进入折叠。
  * 收起时思考正文一并隐去，展开后回到 Pi 的设置；区间前那条回复与区间之后那条收尾
- * 回复的思考同样收在摘要行里。`edit` / `write` 行参与区间但不被摘要行代表：摘要
+ * 回复的思考同样收在摘要行里。`edit` / `write` / `skill` 行参与区间但不被摘要行代表：摘要
  * 收起时它们仍逐条渲染。
  * 摘要内容每次渲染时从子组件重新累计，因此执行中/失败/主题切换都会即时反映；
  * 工具名与耗时随折叠区间增长而变化，不需要重建组件。
@@ -558,7 +558,7 @@ export class ToolRunSummary extends Container {
 
 	/**
 	 * 收起态下正在跑的那一条：取第一个还在执行的普通调用自己的调用行，让命令行 / 路径
-	 * 照旧看得见。`edit` / `write` 本来逐条可见，不重复。
+	 * 照旧看得见。`edit` / `write` / `skill` 本来逐条可见，不重复。
 	 *
 	 * 工具行的渲染带底色与它自己的配色，只取文字后统一重新上 dim，不把整块底色搬进来；
 	 * 行首圆点单独上绿，与展开后的工具圆点同色。
@@ -619,7 +619,7 @@ export class ToolRunSummary extends Container {
 				names.push(...child.toolNames);
 				failed += child.stats().failed;
 			} else if (isToolRow(child)) {
-				// edit / write 自己逐条渲染，不重复计入摘要行。
+				// 逐条可见的工具自己渲染，不重复计入摘要行。
 				if (isSoloRow(child)) continue;
 				names.push(String(child.toolName));
 				if (child.result?.isError) failed++;
@@ -672,7 +672,7 @@ function isToolSegment(value: unknown): boolean {
 	return value instanceof ToolRunGroup || isToolRow(value);
 }
 
-/** `edit` / `write` 行始终逐条可见，即使夹在静默轮次里也把折叠区间截断。 */
+/** 逐条可见的工具行始终独立渲染，即使夹在静默轮次里也把折叠区间截断。 */
 function isSoloRow(value: unknown): boolean {
 	return isToolRow(value) && SOLO_TOOLS.has(String(value.toolName));
 }
@@ -693,7 +693,7 @@ function isAbsorbable(value: unknown): boolean {
  *
  * 执行中的调用同样算数：摘要行从第一个调用起就存在，行数不随后续调用增长。
  *
- * `edit` / `write` 不算在内：它们始终逐条渲染，不需要靠摘要行代表。
+ * `edit` / `write` / `skill` 不算在内：它们始终逐条渲染，不需要靠摘要行代表。
  */
 function countedSegments(items: readonly Component[]): number {
 	let count = 0;
@@ -721,7 +721,7 @@ function sameItems(left: readonly Component[], right: readonly Component[]): boo
  *
  * 区间由连续的普通工具段与静默轮次组成，可以由工具段开头：回复正文留在区间外，
  * 它引发的调用收成一行摘要，下一条正文之后的调用另起一行。
- * `edit` / `write` 行与报错或中断的轮次是硬边界。
+ * `edit` / `write` / `skill` 行与报错或中断的轮次是硬边界。
  *
  * 区间里的调用（含还在执行的）一并收进摘要行：从第一个调用起就只有一行，
  * 文案用进行时；工具结束后再扫一次，回到完成时。

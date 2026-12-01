@@ -7,9 +7,13 @@ import assert from "node:assert";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Skill } from "@earendil-works/pi-coding-agent";
+import { initTheme, type Skill } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import extend, { buildCatalog, formatLoadResult } from "../../extensions/agent/skill-tool/index.ts";
 import { check, finish } from "../harness.ts";
+
+// 展开态用 Pi 的 Markdown 主题渲染，与 TUI 里的真实效果一致。
+initTheme("dark", false);
 
 const MAX_CATALOG_CHARS = 8000;
 
@@ -203,6 +207,88 @@ check("skill 工具读文件失败返回错误结果", async () => {
 	assert.ok(text.includes("Failed to read skill"), text);
 	assert.strictEqual(result.isError, true);
 	assert.ok(result.details.error, "details 保留原始错误信息");
+});
+
+/** 只投影主题用到的三个方法，断言看文字不看颜色。 */
+const plainTheme = {
+	bold: (text: string) => text,
+	fg: (_token: string, text: string) => text,
+	style: (text: string) => text,
+};
+
+check("调用行收起为一行，与手动 /skill:name 同形", async () => {
+	const { pi, handler } = setup();
+	await handler({ systemPromptOptions: options([fakeSkill()]) });
+	const lines = pi.tools[0].renderCall({ name: "write" }, plainTheme, { expanded: false }).render(200);
+	assert.equal(lines.length, 1, lines.join("\n"));
+	// 非交互测试环境里 keyText 为空，真 TUI 中是 `ctrl+o`。
+	assert.match(stripTerminalSequences(lines[0]!).trim(), /^\[skill\] write \(.*to expand\)$/);
+});
+
+check("结果收起不占行，展开后才显示正文", async () => {
+	const { pi, handler } = setup();
+	await handler({ systemPromptOptions: options([fakeSkill()]) });
+	const def = pi.tools[0];
+	const result = { content: [{ type: "text", text: "润色正文第一句。" }], details: { name: "write", found: true } };
+	// Pi 的渲染上下文总是带 `isError`，测试里显式给出成功态。
+	const okContext = { isError: false };
+	assert.deepEqual(def.renderResult(result, { expanded: false, isPartial: false }, plainTheme, okContext).render(200), []);
+	const expanded = def.renderResult(result, { expanded: true, isPartial: false }, plainTheme, okContext).render(200);
+	assert.ok(stripTerminalSequences(expanded.join("\n")).includes("润色正文第一句。"), expanded.join("\n"));
+});
+
+check("加载失败时收起仍露出原因", async () => {
+	const { pi, handler } = setup();
+	await handler({ systemPromptOptions: options([fakeSkill()]) });
+	const failed = {
+		content: [{ type: "text", text: 'No skill named "writ". Available: write.' }],
+		details: { name: "writ", found: false },
+		isError: true,
+	};
+	const lines = pi.tools[0].renderResult(failed, { expanded: false, isPartial: false }, plainTheme, { isError: true }).render(200);
+	assert.equal(lines.length, 1, lines.join("\n"));
+	assert.ok(stripTerminalSequences(lines[0]!).includes('No skill named "writ"'), lines[0]);
+});
+
+check("展开后调用行不再提示展开", async () => {
+	const { pi, handler } = setup();
+	await handler({ systemPromptOptions: options([fakeSkill()]) });
+	const line = stripTerminalSequences(pi.tools[0].renderCall({ name: "write" }, plainTheme, { expanded: true }).render(200)[0]!).trim();
+	assert.equal(line, "[skill] write");
+});
+
+check("展开渲染技能正文，包裹与 References 行不进屏幕", async () => {
+	const { pi, handler } = setup();
+	await handler({ systemPromptOptions: options([fakeSkill()]) });
+	const result = {
+		content: [
+			{
+				type: "text",
+				text: '<skill name="write" location="/tmp/skills/write/SKILL.md">\nReferences are relative to /tmp/skills/write.\n\n# 润色\n\n润色正文第一句。\n</skill>',
+			},
+		],
+		details: { name: "write", found: true },
+	};
+	const out = stripTerminalSequences(
+		pi.tools[0].renderResult(result, { expanded: true, isPartial: false }, plainTheme, { isError: false }).render(200).join("\n"),
+	);
+	assert.ok(out.includes("润色正文第一句。"), out);
+	assert.ok(!out.includes("<skill name="), out);
+	assert.ok(!out.includes("References are relative to"), out);
+});
+
+check("展开失败结果仍显示原始错误文本", async () => {
+	const { pi, handler } = setup();
+	await handler({ systemPromptOptions: options([fakeSkill()]) });
+	const failed = {
+		content: [{ type: "text", text: 'Failed to read skill "write": ENOENT' }],
+		details: { name: "write", found: true, error: "ENOENT" },
+		isError: true,
+	};
+	const out = stripTerminalSequences(
+		pi.tools[0].renderResult(failed, { expanded: true, isPartial: false }, plainTheme, { isError: true }).render(200).join("\n"),
+	);
+	assert.ok(out.includes('Failed to read skill "write": ENOENT'), out);
 });
 
 finish();

@@ -47,6 +47,16 @@ skill 工具的描述
 
 `<skills>` 段不再出现在 system prompt 里，清单改由 `skill` 工具的描述携带；工具按名字返回技能正文，形状与 Pi 原生 `/skill:name` 一致。顺带省下 `<skills>` 段占的约 4000 字符。
 
+### 加载后的一行
+
+主动加载与手动 `/skill:name` 在转写里是同一行，用户不用翻历史就能知道这一轮读了哪些技能：
+
+```text
+● [skill] write (ctrl+o to expand)
+```
+
+技能正文动辄上百行，收起时一行都不占，`Ctrl+O` 或点击该行才展开。展开后是渲染过的 Markdown 正文：`<skill name=… location=…>` 包裹与 `References are relative to …` 只给模型看，不进屏幕，调用行也不再留展开提示。加载失败是例外：错误原因的首行留在收起态，展开显示原始错误文本。配合 `tool-run-groups` 时它不被聚合进摘要行；只装本扩展时也是一行。
+
 ## 安装
 
 ```bash
@@ -67,13 +77,17 @@ pi remove ./pi-toolkit/extensions/agent/skill-tool    # 卸载
 ## 与其他扩展
 
 - 单独安装即可工作
-- 没有自定义渲染：`skill` 工具行由 `minimal-tools` 的兜底渲染收成一行摘要
+- 与 `tool-run-groups`：`skill` 已列入逐条可见的工具，主动加载不会被收进摘要行。两者都装时互不覆盖，`skill` 行仍由本扩展渲染
+- 与 `message-marks`：示例里行首的圆点由它提供，只装本扩展时没有圆点
 
 ## 限制
 
 ### 依赖
 
-- Pi 的内部结构：靠 `before_agent_start` 的 `systemPromptOptions` 是可写对象、`stripFrontmatter` 从包根导出。已在 Pi 1.7.0 验证，升级后可能失效
+- Pi 的内部结构：`before_agent_start` 的 `systemPromptOptions` 得是可写对象；`stripFrontmatter`、`keyText`、`getMarkdownTheme` 从包根导出
+- 渲染槽位：`renderCall` / `renderResult` 的 `expanded`、`isError` 上下文，以及 `@earendil-works/pi-tui` 的 `Text`、`Markdown`。槽位缺失或抛错时交给 Pi 的兜底渲染
+
+以上在 Pi 1.7.0 验证，升级后可能失效。
 
 ### 已知问题
 
