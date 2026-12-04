@@ -74,8 +74,8 @@ export interface TaskResult {
 /**
  * 单行预览：折叠换行，超长按显示列截断。
  *
- * 按列而不是按字符：中文一个字占两列，同样按字符数截，中文占的列数是英文的两倍。
- * 切断交给 `truncateToWidth`：它按字素簇走，emoji、ZWJ 序列和国旗这类组合既不会被拆开，
+ * 按列而不是按字符：中文一个字占两列，按字符数截会让中文多占一倍宽度。
+ * 切断交给 `truncateToWidth`，它按字素簇走，emoji、ZWJ 序列和国旗这类组合不会被拆开，
  * 也不会被逐字符累加成错误宽度。
  */
 export function preview(text: string, maxCols: number): string {

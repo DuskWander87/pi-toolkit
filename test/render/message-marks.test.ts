@@ -37,6 +37,7 @@ import extend, {
 	ASSISTANT_MARKER_COLOR_LIGHT,
 	PromptPrefixEditor,
 	SUCCESS_MARKER_COLOR,
+	gutterLine,
 	installAssistantMarks,
 	installGutter,
 	installMessageMarks,
@@ -588,6 +589,48 @@ check("系统类组件左缘对齐到第 2 列", () => {
 	assertGutterAligned(custom.render(WIDTH));
 	assertGutterAligned(bash.render(WIDTH));
 	bash.setComplete(0, false);
+});
+
+check("gutterLine 只按缩进补位，正文里的 ⎿ 一视同仁", () => {
+	assert.equal(gutterLine("⎿ 正文"), "  ⎿ 正文");
+	assert.equal(gutterLine("  ⎿ 正文"), "  ⎿ 正文");
+	// 对照：普通正文补到第 2 列。
+	assert.equal(gutterLine("正文"), "  正文");
+});
+
+check("助手正文里的 ⎿ 行按普通正文补到第 2 列", () => {
+	const lines = plain(assistantLines([{ type: "text", text: "示例输出：\n⎿ 这是正文里的一行" }]));
+	const row = lines.find((line) => line.includes("这是正文里的一行"));
+	assert.ok(row !== undefined, JSON.stringify(lines));
+	assert.equal(contentColumn(row), 2, JSON.stringify(lines));
+});
+
+/** 结果行自带 `⎿` 前缀的上游渲染器：这一块的缩进由它自己排。 */
+const RESULT_PREFIX_TOOL = {
+	name: "result-prefix",
+	renderShell: "self" as const,
+	renderCall: () => new Text("demo", 0, 0),
+	renderResult: () => new Text("⎿ ⠋ 读包信息", 1, 0),
+};
+
+check("工具行的 ⎿ 结果行不补标记栏缩进", () => {
+	const component = new ToolExecutionComponent(
+		"result-prefix",
+		"call-prefix",
+		{},
+		{ outputPad: 1 },
+		RESULT_PREFIX_TOOL as any,
+		{ requestRender() {} } as any,
+		process.cwd(),
+	);
+	component.markExecutionStarted();
+	component.setArgsComplete();
+	component.updateResult({ content: [], details: {}, durationMs: 12 } as any, false);
+	const lines = plain(component.render(WIDTH));
+	const row = lines.find((line) => line.includes("读包信息"));
+	assert.ok(row !== undefined, JSON.stringify(lines));
+	// 只剩 outputPad 那一列：标记栏不再补，正文由渲染方自己排。
+	assert.equal(contentColumn(row), 1, JSON.stringify(lines));
 });
 
 check("skill 调用与工具行同一套标记栏：去背景、首行绿圆点", () => {

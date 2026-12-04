@@ -11,7 +11,8 @@ import {
 	getMarkdownTheme,
 	initTheme,
 } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Text, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { Box, Container, Text, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import installSubagent from "../extensions/agent/subagent/index.ts";
 import installMessageMarks from "../extensions/render/message-marks/index.ts";
 import installMinimalTools from "../extensions/render/minimal-tools/index.ts";
 import { ToolRunSummary, groupSilentTurns, groupToolRuns } from "../extensions/render/tool-run-groups/index.ts";
@@ -263,6 +264,58 @@ check("搜索工具只在展开且成功时把调用行并进同一块底色", (
 	// 调用行并进结果块，不再单独占一段。
 	assert.equal(expanded.length, 2, JSON.stringify(plain(expanded)));
 	assert.ok(plain(expanded)[0].includes('search  "pi tui"'), JSON.stringify(plain(expanded)));
+});
+
+// ---------------------------------------------------------------- 子代理结果行
+
+/** 注册 subagent 工具时捕获定义，交给 Pi 的工具行组合。 */
+let subagentDefinition: Record<string, unknown> | undefined;
+installSubagent({
+	on() {},
+	registerTool(definition: Record<string, unknown>) {
+		subagentDefinition = definition;
+	},
+} as never);
+
+/** 三个并行任务都在跑时的工具行，经过三个扩展的包装。 */
+function parallelSubagentRow(): readonly string[] {
+	const started = Date.now();
+	const tasks = ["读包信息", "列扩展", "数用例"].map((task, index) => ({
+		agent: "explore",
+		source: "user",
+		task,
+		status: "running",
+		output: "",
+		usage: { input: 1200, output: 300, contextTokens: 0 },
+		startedAt: started - index * 400,
+		step: "查询",
+	}));
+	const row = new ToolExecutionComponent(
+		"subagent",
+		"subagent-parallel",
+		{ tasks: tasks.map((task) => ({ agent: task.agent, task: task.task })) },
+		{ outputPad: 1 },
+		subagentDefinition,
+		{ requestRender() {} } as any,
+		process.cwd(),
+	);
+	row.markExecutionStarted();
+	row.setArgsComplete();
+	row.updateResult(
+		{ content: [{ type: "text", text: "并行：3/3 成功" }], details: { mode: "parallel", results: tasks }, isError: false } as any,
+		true,
+	);
+	return row.render(WIDTH);
+}
+
+check("子代理并行状态行的正文左缘对齐", () => {
+	const lines = plain(parallelSubagentRow());
+	const starts = ["读包信息", "列扩展", "数用例"].map((task) => {
+		const line = lines.find((candidate) => candidate.includes(task));
+		assert.ok(line !== undefined, JSON.stringify(lines));
+		return visibleWidth(line.slice(0, line.indexOf(task)));
+	});
+	assert.equal(new Set(starts).size, 1, JSON.stringify({ starts, lines }));
 });
 
 check("搜索工具展开出错时调用行仍单独一段", () => {

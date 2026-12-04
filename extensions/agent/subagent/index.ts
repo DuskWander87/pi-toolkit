@@ -133,11 +133,7 @@ interface ClockContext {
 	expanded?: boolean;
 }
 
-/**
- * 运行中按帧重绘，结束后停掉定时器。
- *
- * 收起态逐帧跑 spinner；展开态每次重绘都要重排正文，按秒重绘就够。
- */
+/** 运行中按帧重绘，结束后停掉定时器。 */
 function ensureClock(context: ClockContext, isPartial: boolean): void {
 	const state = context.state;
 	if (context.executionStarted && state.startedAt === undefined) state.startedAt = Date.now();
@@ -245,7 +241,7 @@ class AgentHeader implements Component {
 	constructor(private readonly build: (width: number) => string) {}
 
 	render(width: number): string[] {
-		// 头部（`Agent(agent)` 与并行计数）不受任务摘要那套预算约束，窄窗口下要在这里兜住：
+		// 头部（`Agent(agent)` 与并行计数）不参与任务摘要那套缩略，窄窗口下要在这里兜住：
 		// 超宽的行会让 pi-tui 的绘制循环报错并停掉整个界面。
 		return [truncateToWidth(this.build(width), width, "…")];
 	}
@@ -635,7 +631,7 @@ function taskParts(
 		}
 
 		// 并行模式下 header 只有计数，任务摘要回到各自的行里；单任务时 header 已经带了。
-		// 摘要不参与丢弃，但可以缩：窄窗口下砍摘要，才不会连用时一起砍掉。
+		// 摘要不参与丢弃，但可以缩。
 		if (options.withTask) {
 			const label = options.withAgent ? `${theme.fg("accent", task.agent)} · ` : "";
 			const labelWidth = visibleWidth(label);

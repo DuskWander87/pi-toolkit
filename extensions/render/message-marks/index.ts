@@ -153,6 +153,13 @@ function leadingSpaces(line: string): number {
 	return spaces;
 }
 
+/** 工具结果行前缀 `⎿`：缩进由渲染方自己排，标记栏不再补。 */
+const RESULT_PREFIX = /^ *⎿/;
+
+function hasResultPrefix(line: string): boolean {
+	return RESULT_PREFIX.test(stripTerminalSequences(line));
+}
+
 /**
  * 行首内容不足 `GUTTER` 列时补齐，并从行尾回收等量空格，整行宽度不变。
  * 已缩进更深的行（代码块、续行）保持原样。
@@ -260,12 +267,15 @@ function cachedTransform(
  *
  * `narrowed` 为真表示内容已按 `width - GUTTER` 渲染：行首补到第 2 列，行尾补齐到
  * 渲染宽度，行宽与按全宽渲染时一致（背景色因此铺满整行）。
+ *
+ * `resultPrefix` 为真时，行首的 `⎿` 表示缩进已由渲染方排好，标记栏不再补位。
+ * 助手正文与系统类组件的输出里出现同样的字符仍按普通正文补位。
  */
-function alignLine(line: string, narrowed: boolean, width: number): string {
-	if (!narrowed) return gutterLine(line);
+function alignLine(line: string, narrowed: boolean, width: number, resultPrefix = false): string {
+	if (!narrowed) return resultPrefix && hasResultPrefix(line) ? line : gutterLine(line);
 	// 空行（`Spacer` 的 `""`）与终端图片自带定位，不参与对齐。
 	if (line === "" || IMAGE_LINE.test(line)) return line;
-	const missing = GUTTER - leadingSpaces(line);
+	const missing = resultPrefix && hasResultPrefix(line) ? 0 : GUTTER - leadingSpaces(line);
 	const start = leadingSequenceLength(line);
 	const shifted = missing > 0 ? line.slice(0, start) + " ".repeat(missing) + line.slice(start) : line;
 	const shortage = width - visibleWidth(shifted);
@@ -427,6 +437,8 @@ interface MarkerGutterOptions {
 	stripBackground?: boolean;
 	/** 本块保留的首行空行数，默认 1；跟在 Pi `Spacer(1)` 后面的块传 0。 */
 	leadingBlanks?: 0 | 1;
+	/** 工具结果行：`⎿` 开头的行由渲染方排缩进，不补标记栏。 */
+	resultPrefix?: boolean;
 }
 
 /**
@@ -444,7 +456,12 @@ function installMarkerGutter(component: { prototype: object }, options: MarkerGu
 		const { lines, renderedWidth, narrowed } = renderForGutter(width, render, this);
 		return cachedTransform(this, lines, transformKey(renderedWidth, narrowed, marker), (source) => {
 			const guttered = source.map((line) => {
-				const aligned = alignLine(stripBackground ? line.replace(BACKGROUND_SEQUENCE, "") : line, narrowed, width);
+				const aligned = alignLine(
+					stripBackground ? line.replace(BACKGROUND_SEQUENCE, "") : line,
+					narrowed,
+					width,
+					options.resultPrefix,
+				);
 				return visibleWidth(aligned) > width ? truncateToWidth(aligned, width, "") : aligned;
 			});
 			const row = guttered.findIndex((line) => !isBlankLine(line) && !IMAGE_LINE.test(line));
@@ -459,6 +476,7 @@ export function installToolMarks(component: typeof ToolExecutionComponent = Tool
 	installMarkerGutter(component, {
 		symbol: ORIGINAL_TOOL,
 		marker: (target) => toolMarker(target as unknown as ToolInternals),
+		resultPrefix: true,
 	});
 }
 
