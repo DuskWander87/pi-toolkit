@@ -33,6 +33,7 @@ This screen layers three rendering extensions: `minimal-tools`, `message-marks`,
 | [message-marks](extensions/render/message-marks/README.md) | A 2-column gutter shared by user, assistant, and tools |
 | [tool-run-groups](extensions/render/tool-run-groups/README.md) | Collapses tool calls into one summary line, restarting after a reply |
 | [run-clock](extensions/render/run-clock/README.md) | Shows the request's elapsed time, token count, and thinking block above the editor, flags 20 seconds without output, and hides Pi's working line while the request runs |
+| [image-paste](extensions/render/image-paste/README.md) | Inserts an `[Image #1]` marker instead of the temp path when you paste an image; the image is sent as an attachment, and a marker whose file is gone is flagged and removed from the text |
 
 ### Agent behavior
 

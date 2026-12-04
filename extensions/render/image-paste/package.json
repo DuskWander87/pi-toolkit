@@ -1,0 +1,20 @@
+{
+	"name": "pi-toolkit-image-paste",
+	"version": "0.1.0",
+	"description": "Pi coding agent 的图片粘贴标记：输入框显示 [Image #N]，图片作为附件发送",
+	"type": "module",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/DuskWander87/pi-toolkit.git",
+		"directory": "extensions/render/image-paste"
+	},
+	"pi": {
+		"extensions": ["./index.ts"]
+	},
+	"files": ["index.ts"],
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*",
+		"@earendil-works/pi-tui": "*"
+	}
+}

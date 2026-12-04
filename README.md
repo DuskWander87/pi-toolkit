@@ -33,6 +33,7 @@ Pi coding agent 的扩展集合，按改动位置分两类：渲染类只改对�
 | [message-marks](extensions/render/message-marks/README.md) | 用户、助手与工具共用的 2 列标记栏 |
 | [tool-run-groups](extensions/render/tool-run-groups/README.md) | 工具调用折叠成一行摘要，回复正文之后另起一行摘要 |
 | [run-clock](extensions/render/run-clock/README.md) | 整段请求的耗时、token 数与思考用时显示在输入框上方，静默到 20 秒补一格空转提示，请求期间关掉 Pi 的 working 行 |
+| [image-paste](extensions/render/image-paste/README.md) | 粘贴图片时插入 [Image #1] 标记而不是临时路径，图片作为附件发送，文件失效时提示并从文本里删掉该标记 |
 
 ### agent 类
 
