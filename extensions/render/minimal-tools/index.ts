@@ -9,7 +9,7 @@
  */
 
 import type { ExtensionAPI, ToolRenderers, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
-import { formatReadLineRange } from "@earendil-works/pi-coding-agent";
+import { formatReadLineRange, getLanguageFromPath, highlightCode } from "@earendil-works/pi-coding-agent";
 import {
 	Box,
 	stripTerminalSequences,
@@ -44,7 +44,7 @@ interface DiffPalette {
 	addedHighlight: Color;
 }
 
-/** 深色主题：正红 / 正绿的深底，正文用主题的 `toolDiffAdded`·`toolDiffRemoved`。 */
+/** 深色主题：正红 / 正绿深底，正文走语法高亮，只有 +/- 标记取主题增删色。 */
 const DARK_DIFF_PALETTE: DiffPalette = {
 	removed: { kind: "rgb", r: 61, g: 1, b: 1 },
 	removedHighlight: { kind: "rgb", r: 92, g: 1, b: 0 },
@@ -52,17 +52,19 @@ const DARK_DIFF_PALETTE: DiffPalette = {
 	addedHighlight: { kind: "rgb", r: 4, g: 71, b: 0 },
 };
 
-/** 浅色主题：浅底 + 主题自带的深色前景。 */
+/** 浅色主题：浅底配语法高亮，按 Pi 内置 light 主题校准，行级底色与 +/- 标记对比度 ≥ 4.5，256 色下保留淡绿底。 */
 const LIGHT_DIFF_PALETTE: DiffPalette = {
 	removed: { kind: "rgb", r: 255, g: 235, b: 235 },
-	removedHighlight: { kind: "rgb", r: 255, g: 205, b: 205 },
-	added: { kind: "rgb", r: 232, g: 243, b: 250 },
-	addedHighlight: { kind: "rgb", r: 200, g: 225, b: 245 },
+	removedHighlight: { kind: "rgb", r: 255, g: 222, b: 217 },
+	added: { kind: "rgb", r: 234, g: 249, b: 234 },
+	addedHighlight: { kind: "rgb", r: 216, g: 240, b: 224 },
 };
 /** 变化片段超过行内容的该比例时放弃词级高亮，避免整行发亮。 */
 const MAX_INLINE_CHANGE_RATIO = 0.7;
 /** 参与词级比对的字符数上限，超过则退化为公共前后缀定位。 */
 const MAX_INLINE_CHARS = 300;
+/** 多行增删块做最优配对的规模上限（删除行数 × 新增行数）。 */
+const MAX_PAIR_MATRIX = 100;
 
 // ============================================================================
 // 工具函数
@@ -162,37 +164,61 @@ function trimTrailingEmpty(lines: string[]): string[] {
 	return lines.slice(0, end);
 }
 
-/** diff 正文的一行：行级底色由 kind 决定，changed 为词级变化区间。 */
+/** diff 正文的一行：行号栏在左侧不铺底，增删底色从标记起铺满行尾。 */
 interface DiffLine {
-	kind: "add" | "remove" | "context";
-	/** 行首标记与行号，如 `-16 `；上下文行为空。 */
-	prefix: string;
+	kind: "add" | "remove" | "context" | "separator";
+	/** 行号栏（含末尾分隔空格），如 ` 8 `；无行号时为空。 */
+	gutter: string;
+	/** 增删标记与正文间隔（`+ ` / `- ` / `  `）；add / remove 归入行级底色。 */
+	marker: string;
 	content: string;
-	/** 基于 content 的变化区间，仅单行配对修改时有值。 */
+	/** 语法高亮后的正文，含前景与文字修饰 SGR，去控制序列后与 content 一致。 */
+	highlighted?: string;
+	/** 基于 content 的变化区间，仅配对修改行有值。 */
 	changed?: Array<[number, number]>;
 }
 
-/** 拆出行首标记与行号，格式同 Pi 的 diff：`-16 内容`。 */
-/** 解析一行 diff；行号栏拆成 prefix，正文单独存放，折行时续行才能与内容列对齐。 */
+/** 解析 Pi 的 diff 行（`+ 8 code` / `  7 code` / `    ...`），把行号移到左侧独立成栏。 */
 function parseDiffLine(line: string): DiffLine {
-	const match = /^([+-])(\s*\d*)\s(.*)$/.exec(line);
-	if (match) {
+	const numbered = /^([+-])(\s*\d+) (.*)$/.exec(line);
+	if (numbered) {
 		return {
-			kind: match[1] === "+" ? "add" : "remove",
-			prefix: line.slice(0, line.length - match[3].length),
-			content: match[3],
+			kind: numbered[1] === "+" ? "add" : "remove",
+			gutter: `${numbered[2]} `,
+			marker: `${numbered[1]} `,
+			content: numbered[3],
 		};
 	}
-	// context 行以空格起头（如 ` 12 code`），同样拆出行号栏；无行号时保持整行作正文。
-	const context = /^(\s+\d*)\s(.*)$/.exec(line);
+	const unnumbered = /^([+-]) (.*)$/.exec(line);
+	if (unnumbered) {
+		return {
+			kind: unnumbered[1] === "+" ? "add" : "remove",
+			gutter: "",
+			marker: `${unnumbered[1]} `,
+			content: unnumbered[2],
+		};
+	}
+	// 上下文行带行号（` 12 code`）：行号留暗灰，正文用常规文字色。
+	const context = /^ (\s*\d+) (.*)$/.exec(line);
 	if (context) {
 		return {
 			kind: "context",
-			prefix: line.slice(0, line.length - context[2].length),
+			gutter: `${context[1]} `,
+			marker: "  ",
 			content: context[2],
 		};
 	}
-	return { kind: "context", prefix: "", content: line };
+	// 省略分隔行（`    ...`）：按同等栏宽对齐到代码列，整体用暗灰。
+	const separator = /^ (\s+) (\.\.\.)$/.exec(line);
+	if (separator) {
+		return {
+			kind: "separator",
+			gutter: `${separator[1]} `,
+			marker: "  ",
+			content: separator[2],
+		};
+	}
+	return { kind: "separator", gutter: "", marker: "", content: line };
 }
 
 interface Token {
@@ -282,32 +308,272 @@ function edgeRanges(oldText: string, newText: string): { removed: Array<[number,
 	return { removed: [removed], added: [added] };
 }
 
+interface PairCandidate {
+	removed: Array<[number, number]>;
+	added: Array<[number, number]>;
+	/** 相似度（未变比例），用于多行块择优配对。 */
+	score: number;
+}
+
 /** 定位两行真正变化的字符区间，变化过大时返回 undefined。 */
-function changedRanges(
-	oldText: string,
-	newText: string,
-): { removed: Array<[number, number]>; added: Array<[number, number]> } | undefined {
-	const oldTokens = tokenize(oldText);
-	const newTokens = tokenize(newText);
+function changedRanges(oldText: string, newText: string): PairCandidate | undefined {
+	const longest = Math.max(oldText.length, newText.length);
+	if (longest === 0) return undefined;
+	if (Math.abs(oldText.length - newText.length) > longest * MAX_INLINE_CHANGE_RATIO) return undefined;
 	let ranges: { removed: Array<[number, number]>; added: Array<[number, number]> };
-	if (oldTokens.length > MAX_INLINE_CHARS || newTokens.length > MAX_INLINE_CHARS) {
+	// 超过 MAX_INLINE_CHARS * 2 个 UTF-16 码元时码点数必然超限，直接走首尾比对，跳过 tokenize。
+	if (oldText.length > MAX_INLINE_CHARS * 2 || newText.length > MAX_INLINE_CHARS * 2) {
 		ranges = edgeRanges(oldText, newText);
 	} else {
-		const { oldMatched, newMatched } = lcsMatches(oldTokens, newTokens);
-		ranges = { removed: mergedRanges(oldTokens, oldMatched), added: mergedRanges(newTokens, newMatched) };
+		const oldTokens = tokenize(oldText);
+		const newTokens = tokenize(newText);
+		if (oldTokens.length > MAX_INLINE_CHARS || newTokens.length > MAX_INLINE_CHARS) {
+			ranges = edgeRanges(oldText, newText);
+		} else {
+			const { oldMatched, newMatched } = lcsMatches(oldTokens, newTokens);
+			ranges = { removed: mergedRanges(oldTokens, oldMatched), added: mergedRanges(newTokens, newMatched) };
+		}
 	}
 	const changedLength = Math.max(
 		ranges.removed.reduce((sum, [start, end]) => sum + (end - start), 0),
 		ranges.added.reduce((sum, [start, end]) => sum + (end - start), 0),
 	);
-	if (changedLength === 0) return undefined;
-	const longest = Math.max(oldText.length, newText.length);
-	if (longest === 0 || changedLength > longest * MAX_INLINE_CHANGE_RATIO) return undefined;
-	return ranges;
+	if (changedLength === 0 || changedLength > longest * MAX_INLINE_CHANGE_RATIO) return undefined;
+	return { ...ranges, score: 1 - changedLength / longest };
 }
 
-/** 解析 diff 文本，并为「单行删除 + 单行新增」配对算出词级变化区间。 */
-function buildDiffLines(lines: string[]): DiffLine[] {
+/** 对一个连续增删块做保序最优配对，为每对相似行补上词级变化区间。 */
+function pairHunk(removed: DiffLine[], added: DiffLine[]): DiffLine[] {
+	const rows = removed.length;
+	const cols = added.length;
+	if (rows === 0 || cols === 0) return [...removed, ...added];
+	const remOut = removed.map((line) => ({ ...line }));
+	const addOut = added.map((line) => ({ ...line }));
+	if (rows * cols > MAX_PAIR_MATRIX) {
+		if (rows === cols) {
+			for (let i = 0; i < rows; i++) {
+				const cand = changedRanges(removed[i].content, added[i].content);
+				if (cand) {
+					remOut[i].changed = cand.removed;
+					addOut[i].changed = cand.added;
+				}
+			}
+		}
+		return [...remOut, ...addOut];
+	}
+	const candidates: Array<Array<PairCandidate | undefined>> = Array.from({ length: rows }, (_, i) =>
+		Array.from({ length: cols }, (_, j) => changedRanges(removed[i].content, added[j].content)),
+	);
+	const dp: number[][] = Array.from({ length: rows + 1 }, () => new Array<number>(cols + 1).fill(0));
+	const take: boolean[][] = Array.from({ length: rows }, () => new Array<boolean>(cols).fill(false));
+	for (let i = rows - 1; i >= 0; i--) {
+		for (let j = cols - 1; j >= 0; j--) {
+			let best = Math.max(dp[i + 1][j], dp[i][j + 1]);
+			const cand = candidates[i][j];
+			if (cand && cand.score + dp[i + 1][j + 1] > best) {
+				best = cand.score + dp[i + 1][j + 1];
+				take[i][j] = true;
+			}
+			dp[i][j] = best;
+		}
+	}
+	let i = 0;
+	let j = 0;
+	while (i < rows && j < cols) {
+		if (take[i][j]) {
+			const cand = candidates[i][j]!;
+			remOut[i].changed = cand.removed;
+			addOut[j].changed = cand.added;
+			i++;
+			j++;
+		} else if (dp[i + 1][j] >= dp[i][j + 1]) {
+			i++;
+		} else {
+			j++;
+		}
+	}
+	return [...remOut, ...addOut];
+}
+
+/** 调用 Pi 内置语法高亮；未知或未加载语言、未初始化主题，或输出与原文不一致时返回 undefined。 */
+function highlightLines(lines: string[], lang: string | undefined): string[] | undefined {
+	if (!lang || lines.length === 0) return undefined;
+	try {
+		// `highlightCode` 对不支持或未加载的语言会回退为 `theme.fg("mdCodeBlock", line)`，空串同样带转义序列。
+		if (highlightCode("", lang)[0] !== "") return undefined;
+		const highlighted = highlightCode(lines.join("\n"), lang);
+		if (highlighted.length !== lines.length) return undefined;
+		for (let i = 0; i < lines.length; i++) {
+			if (stripTerminalSequences(highlighted[i]) !== lines[i]) return undefined;
+		}
+		return highlighted;
+	} catch {
+		return undefined;
+	}
+}
+
+/** 按 `...` 分段高亮，每段把旧版（context + remove）与新版（context + add）分开送入高亮器，避免跨块与增删行互相干扰词法状态。 */
+function applySyntaxHighlight(lines: DiffLine[], lang: string | undefined): DiffLine[] {
+	if (!lang || lines.length === 0) return lines;
+	let result: DiffLine[] | undefined;
+	let start = 0;
+	while (start < lines.length) {
+		if (lines[start].kind === "separator") {
+			start++;
+			continue;
+		}
+		let end = start;
+		const oldIdx: number[] = [];
+		const newIdx: number[] = [];
+		while (end < lines.length && lines[end].kind !== "separator") {
+			const kind = lines[end].kind;
+			if (kind === "remove" || kind === "context") oldIdx.push(end);
+			if (kind === "add" || kind === "context") newIdx.push(end);
+			end++;
+		}
+		const oldHl = oldIdx.some((i) => lines[i].kind === "remove")
+			? highlightLines(oldIdx.map((i) => lines[i].content), lang)
+			: undefined;
+		const newHl = highlightLines(newIdx.map((i) => lines[i].content), lang);
+		if (oldHl || newHl) {
+			result ??= lines.map((line) => ({ ...line }));
+			if (oldHl) {
+				for (let k = 0; k < oldIdx.length; k++) {
+					const idx = oldIdx[k];
+					if (result[idx].kind === "remove") result[idx].highlighted = oldHl[k];
+				}
+			}
+			if (newHl) {
+				for (let k = 0; k < newIdx.length; k++) {
+					result[newIdx[k]].highlighted = newHl[k];
+				}
+			}
+		}
+		start = end;
+	}
+	return result ?? lines;
+}
+
+/**
+ * 按纯文本 UTF-16 偏移切片带前景 SGR 的单行：补上起点前的活跃样式并在片尾单独收口，
+ * 不用整行复位以免冲掉 diff 底色。顺序调用复用游标，长行折成多段时整体只扫一遍。
+ */
+function createStyledSlicer(styled: string): (start: number, end: number) => string {
+	let fg = "";
+	let bold = false;
+	let dim = false;
+	let italic = false;
+	let underline = false;
+	let plainIndex = 0;
+	let i = 0;
+
+	const resetState = () => {
+		fg = "";
+		bold = false;
+		dim = false;
+		italic = false;
+		underline = false;
+	};
+	const openState = () =>
+		fg +
+		(bold ? "\x1b[1m" : "") +
+		(dim ? "\x1b[2m" : "") +
+		(italic ? "\x1b[3m" : "") +
+		(underline ? "\x1b[4m" : "");
+	const closeState = () =>
+		(fg ? "\x1b[39m" : "") +
+		(bold || dim ? "\x1b[22m" : "") +
+		(italic ? "\x1b[23m" : "") +
+		(underline ? "\x1b[24m" : "");
+
+	const applySgr = (body: string, emit: boolean): string => {
+		const params = body === "" ? ["0"] : body.split(";");
+		let chunk = "";
+		for (let p = 0; p < params.length; p++) {
+			const code = params[p] || "0";
+			if (code === "0") {
+				if (emit) chunk += closeState();
+				resetState();
+			} else if (code === "39") {
+				fg = "";
+				if (emit) chunk += "\x1b[39m";
+			} else if (code === "1") {
+				bold = true;
+				if (emit) chunk += "\x1b[1m";
+			} else if (code === "2") {
+				dim = true;
+				if (emit) chunk += "\x1b[2m";
+			} else if (code === "22") {
+				bold = false;
+				dim = false;
+				if (emit) chunk += "\x1b[22m";
+			} else if (code === "3") {
+				italic = true;
+				if (emit) chunk += "\x1b[3m";
+			} else if (code === "23") {
+				italic = false;
+				if (emit) chunk += "\x1b[23m";
+			} else if (code === "4") {
+				underline = true;
+				if (emit) chunk += "\x1b[4m";
+			} else if (code === "24") {
+				underline = false;
+				if (emit) chunk += "\x1b[24m";
+			} else if (code === "38") {
+				const mode = params[p + 1];
+				const span = mode === "5" ? 3 : mode === "2" ? 5 : 1;
+				const seq = `\x1b[${params.slice(p, p + span).join(";")}m`;
+				fg = seq;
+				if (emit) chunk += seq;
+				p += span - 1;
+			} else if (/^(3[0-7]|9[0-7])$/.test(code)) {
+				const seq = `\x1b[${code}m`;
+				fg = seq;
+				if (emit) chunk += seq;
+			}
+		}
+		return chunk;
+	};
+
+	return (start: number, end: number): string => {
+		if (start >= end) return "";
+		if (start < plainIndex) {
+			resetState();
+			plainIndex = 0;
+			i = 0;
+		}
+		let out = "";
+		let started = false;
+		while (i < styled.length) {
+			if (plainIndex >= end) break;
+			if (styled[i] === "\x1b" && styled[i + 1] === "[") {
+				const m = styled.indexOf("m", i + 2);
+				if (m !== -1) {
+					const body = styled.slice(i + 2, m);
+					if (/^[0-9;]*$/.test(body)) {
+						out += applySgr(body, started);
+						i = m + 1;
+						continue;
+					}
+				}
+			}
+			if (plainIndex >= start) {
+				if (!started) {
+					out += openState();
+					started = true;
+				}
+				out += styled[i];
+			}
+			plainIndex++;
+			i++;
+		}
+		if (started) out += closeState();
+		return out;
+	};
+}
+
+/** 解析 diff 文本，为连续增删块配对词级变化区间，并按语言补充语法高亮。 */
+function buildDiffLines(lines: string[], lang?: string): DiffLine[] {
 	// 与 Pi 内置 diff 一致，tab 按 3 个空格展开，避免终端按 8 列渲染导致错位。
 	const parsed = lines.map((line) => parseDiffLine(line.replace(/\t/g, "   ")));
 	const result: DiffLine[] = [];
@@ -322,18 +588,9 @@ function buildDiffLines(lines: string[]): DiffLine[] {
 		while (index < parsed.length && parsed[index].kind === "remove") removed.push(parsed[index++]);
 		const added: DiffLine[] = [];
 		while (index < parsed.length && parsed[index].kind === "add") added.push(parsed[index++]);
-		const ranges =
-			removed.length === 1 && added.length === 1
-				? changedRanges(removed[0].content, added[0].content)
-				: undefined;
-		if (ranges) {
-			result.push({ ...removed[0], changed: ranges.removed });
-			result.push({ ...added[0], changed: ranges.added });
-			continue;
-		}
-		result.push(...removed, ...added);
+		result.push(...pairHunk(removed, added));
 	}
-	return result;
+	return applySyntaxHighlight(result, lang);
 }
 
 /**
@@ -397,7 +654,12 @@ function clipRanges(
 	return clipped;
 }
 
-/** diff 正文：整行铺满宽度的行级底色，变化片段再叠一层更亮的底色。 */
+/** 按显示宽度截断纯文本，并剥掉 `truncateToWidth` 尾部附加的 reset 序列。 */
+function truncatePlain(text: string, width: number): string {
+	return stripTerminalSequences(truncateToWidth(text, width, ""));
+}
+
+/** diff 正文：行号栏在左不铺底，增删底色从标记起铺满行尾，变化片段再叠一层更亮的底色。 */
 class DiffLines implements Component {
 	/** 同宽度重复渲染时直接复用，避免每帧重跑颜色与换行。 */
 	private cache?: { width: number; lines: string[] };
@@ -421,66 +683,90 @@ class DiffLines implements Component {
 		this.cache = undefined;
 	}
 
-	/** 超宽行按显示宽度折成多段：行号列只在首段，续行用等宽空白对齐。 */
+	/** 超宽行按显示宽度折成多段：行号与标记只在首段，续行留空对齐且底色不越入行号栏。 */
 	private renderLine(line: DiffLine, width: number): string[] {
 		// 一列行号栏加一个宽字符都放不下时，退回收起前的一行截断，保证不越过 width。
 		if (width <= 0) return [""];
-		if (width < WRAP_MIN_CONTENT_WIDTH) return [truncateToWidth(line.prefix + line.content, width, "")];
-		const prefixWidth = Math.min(visibleWidth(line.prefix), width - WRAP_MIN_CONTENT_WIDTH);
-		const head = truncateToWidth(line.prefix, prefixWidth, "");
-		const continuation = " ".repeat(prefixWidth);
-		const contentWidth = width - prefixWidth;
+		if (width < WRAP_MIN_CONTENT_WIDTH) return [truncateToWidth(line.gutter + line.marker + line.content, width, "")];
+		const prefixBudget = width - WRAP_MIN_CONTENT_WIDTH;
+		const gutterWidth = Math.min(visibleWidth(line.gutter), prefixBudget);
+		const headGutter = truncatePlain(line.gutter, gutterWidth);
+		const markerWidth = Math.min(visibleWidth(line.marker), prefixBudget - gutterWidth);
+		const headMarker = truncatePlain(line.marker, markerWidth);
+		const contGutter = " ".repeat(gutterWidth);
+		const contMarker = " ".repeat(markerWidth);
+		const contentWidth = width - gutterWidth - markerWidth;
 		const { segments, truncated } = wrapSegments(line.content, contentWidth, this.maxWrapRows ?? Number.POSITIVE_INFINITY);
+		const slice = line.highlighted ? createStyledSlicer(line.highlighted) : undefined;
 		return segments.map(([start, end], index) =>
 			this.renderSegment(
 				line,
 				width,
-				index === 0 ? head : continuation,
+				index === 0 ? headGutter : contGutter,
+				index === 0 ? headMarker : contMarker,
 				start,
 				end,
+				slice,
 				truncated && index === segments.length - 1,
 			),
 		);
 	}
 
-	/** 一段 diff：底色铺满整行，片段内的变化区间再叠一层更亮的底色。 */
+	/** 一段 diff：行号无底色，增删行从标记起铺满行尾，正文保留语法高亮并叠加词级高亮底色。 */
 	private renderSegment(
 		line: DiffLine,
 		width: number,
-		head: string,
+		gutter: string,
+		marker: string,
 		start: number,
 		end: number,
+		slice: ((start: number, end: number) => string) | undefined,
 		/** 折行被上限截断的末段：留一列收口省略号。 */
 		ellipsis = false,
 	): string {
 		const theme = this.theme;
 		const raw = line.content.slice(start, end);
-		const text = ellipsis
-			? `${truncateToWidth(raw, Math.max(0, width - visibleWidth(head) - 1), "")}…`
-			: raw;
-		const padding = " ".repeat(Math.max(0, width - visibleWidth(head) - visibleWidth(text)));
-		if (line.kind === "context") {
-			return theme.fg("toolDiffContext", head + text + padding);
+		const avail = Math.max(0, width - visibleWidth(gutter) - visibleWidth(marker));
+		const bodyText = ellipsis ? truncatePlain(raw, Math.max(0, avail - 1)) : raw;
+		const plainLen = bodyText.length;
+		const text = ellipsis ? `${bodyText}…` : bodyText;
+		const padding = " ".repeat(Math.max(0, avail - visibleWidth(text)));
+		if (line.kind === "separator") {
+			return theme.fg("toolDiffContext", gutter + marker + text + padding);
 		}
-		const fg = line.kind === "add" ? "toolDiffAdded" : "toolDiffRemoved";
+		const gutterPart = gutter ? theme.fg("toolDiffContext", gutter) : "";
+		if (line.kind === "context") {
+			const body = slice
+				? slice(start, start + plainLen) + (ellipsis ? theme.fg("text", "…") : "")
+				: theme.fg("text", text);
+			return gutterPart + marker + body + padding;
+		}
+		const markerFg = line.kind === "add" ? "toolDiffAdded" : "toolDiffRemoved";
 		const palette = theme.appearance === "light" ? LIGHT_DIFF_PALETTE : DARK_DIFF_PALETTE;
 		const bg = line.kind === "add" ? palette.added : palette.removed;
 		const highlightBg = line.kind === "add" ? palette.addedHighlight : palette.removedHighlight;
-		const changed = clipRanges(line.changed, start, end);
-		if (changed.length === 0) {
-			return theme.style(head + text + padding, { fg, bg });
-		}
+		const renderSpan = (from: number, to: number, spanBg: Color): string => {
+			if (from >= to) return "";
+			if (slice) {
+				return theme.style(slice(start + from, start + to), { bg: spanBg });
+			}
+			return theme.style(bodyText.slice(from, to), { fg: "text", bg: spanBg });
+		};
 		const parts: string[] = [];
-		if (head) parts.push(theme.style(head, { fg, bg }));
+		if (gutterPart) parts.push(gutterPart);
+		if (marker) parts.push(theme.style(marker, { fg: markerFg, bg }));
+		const changed = clipRanges(line.changed, start, end);
 		let cursor = 0;
 		for (const [from, to] of changed) {
-			if (from >= text.length) break;
-			if (from > cursor) parts.push(theme.style(text.slice(cursor, from), { fg, bg }));
-			parts.push(theme.style(text.slice(from, to), { fg, bg: highlightBg }));
-			cursor = to;
+			if (from >= plainLen) break;
+			const clampedTo = Math.min(to, plainLen);
+			if (from > cursor) parts.push(renderSpan(cursor, from, bg));
+			parts.push(renderSpan(from, clampedTo, highlightBg));
+			cursor = clampedTo;
 		}
-		const tail = text.slice(cursor) + padding;
-		if (tail) parts.push(theme.style(tail, { fg, bg }));
+		if (cursor < plainLen) parts.push(renderSpan(cursor, plainLen, bg));
+		const tail = (ellipsis ? "…" : "") + padding;
+		if (tail) parts.push(theme.style(tail, { fg: "text", bg }));
 		return parts.join("");
 	}
 }
@@ -622,7 +908,8 @@ function renderEditResult(
 	const lines = trimTrailingEmpty(diff.split("\n"));
 	const limit = options.expanded ? lines.length : EDIT_DIFF_MAX_LINES;
 	const shown = lines.slice(0, limit);
-	box.addChild(new DiffLines(buildDiffLines(shown), theme, options.expanded ? undefined : WRAP_MAX_ROWS));
+	const lang = getLanguageFromPath(stringArg(context.args, "path"));
+	box.addChild(new DiffLines(buildDiffLines(shown, lang), theme, options.expanded ? undefined : WRAP_MAX_ROWS));
 	if (shown.length < lines.length) {
 		box.addChild(moreLinesLine(theme, lines.length - shown.length, context));
 	}
@@ -646,7 +933,11 @@ function renderWriteResult(
 	const lines = trimTrailingEmpty(stringArg(context.args, "content").split("\n"));
 	const box = blockBox(theme, context.outputPad);
 	const limit = options.expanded ? lines.length : WRITE_PREVIEW_MAX_LINES;
-	const shown = lines.slice(0, limit).map((text): DiffLine => ({ kind: "add", prefix: "+ ", content: text }));
+	const lang = getLanguageFromPath(stringArg(context.args, "path"));
+	const shown = applySyntaxHighlight(
+		lines.slice(0, limit).map((text): DiffLine => ({ kind: "add", gutter: "", marker: "+ ", content: text })),
+		lang,
+	);
 	if (shown.length > 0) {
 		box.addChild(new DiffLines(shown, theme, options.expanded ? undefined : WRAP_MAX_ROWS));
 	}

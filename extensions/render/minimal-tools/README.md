@@ -70,13 +70,13 @@
 - 调用行：`edit <path>`，路径中的 home 目录缩写为 `~`
 - diff 块尾给增删统计：`+2 −1`；无改动时为 `no changes`
 - diff 默认最多 30 行，超出显示 `... (N more lines, ctrl+o to expand)`
-- 行级底色区分增删，整行铺满渲染宽度；文字颜色取主题的 `toolDiffRemoved`·`toolDiffAdded`；单行删除 + 单行新增时，再叠加词级高亮标出真正变化的字符
+- 行号列在左侧不铺底，增删底色从 `+` / `-` 铺到行尾；代码正文按文件类型语法高亮，未知或未加载的语言回退为 `text`，`+` / `-` 取 `toolDiffAdded`·`toolDiffRemoved`，行号与省略符取 `toolDiffContext`；连续增删块按行相似度配对，叠加词级高亮
 - 超宽行折成多行，续行与首段内容列对齐：西文在空白处断行，中日韩字符逐字断行，一行内没有可断点时硬切
 
 ### write
 
 - 调用行：`write <path>`
-- 预览默认最多 10 行，每行以 `+ ` 开头；超出显示截断提示；超宽行与 `edit` 一样折行
+- 预览默认最多 10 行，每行以 `+ ` 开头并按文件类型做语法高亮；超出显示截断提示；超宽行与 `edit` 一样折行
 - 块尾给写入行数
 
 ### 其他工具
@@ -119,16 +119,16 @@ pi remove ./pi-toolkit/extensions/render/minimal-tools    # 卸载
 
 ### 依赖
 
-- Pi 的渲染 API：`registerToolRenderer`、`ToolRenderers`、`context.outputPad`。结构变化时需要同步调整
+- Pi 的渲染与高亮 API：`registerToolRenderer`、`ToolRenderers`、`context.outputPad`、`getLanguageFromPath`、`highlightCode`。结构变化时需要同步调整
 - 搜索类工具名硬编码在 `UPSTREAM_RENDERER_TOOLS`：`pi-web-access` 改名（含它的 `toolNames` 配置）后换壳静默失效，这些工具行会重新出现整块底色，渲染内容本身不受影响
 - 搜索类工具的错误底色由上游决定：`pi-web-access` 的结果渲染只看 `details.error`，不看 `isError`，工具抛异常这类错误会渲染成正常状态行。本扩展不另铺底色：上游多数错误分支自带 `toolErrorBg` 块，再套一层会让一行出现两段底色
 
 ### 已知问题
 
 - 截断与折行：`edit` 30 行、`write` 10 行；块内单行最多折 20 行，末行以 `…` 收尾，展开后不限
-- 词级高亮只处理「单行删除 + 单行新增」的配对：变化字符超过行内容 70% 时退化为行级底色，单行超过 300 字符时改用公共前后缀定位
+- 词级高亮对连续增删块做保序配对，单块删除行数 × 新增行数超过 100 时只对等长块逐行配对；变化字符超过行内容 70% 时退化为行级底色，单行超过 300 字符时改用公共前后缀定位
 - 主题切换：思考标签颜色在 `session_start` 时取值，切换主题后需要 `/reload`；diff 底色只看明暗外观，自定义主题的配色可能与扩展不一致
-- diff 正文色取主题的 `toolDiffAdded`·`toolDiffRemoved`：底色由扩展给，两者取中性色（dusk 里同值）；代价是 `/export`·`/share` 的 HTML 里增删行只剩 `+`/`-` 区分
+- diff 配色依赖扩展底色：`/export`·`/share` 导出的 HTML 只保留主题的 `toolDiffAdded`·`toolDiffRemoved` 前景与 `+` / `-` 标记，不含扩展底色
 
 ### 非目标
 
@@ -140,11 +140,11 @@ pi remove ./pi-toolkit/extensions/render/minimal-tools    # 卸载
 - 排版只有三个原语：`toolHeader`（工具名 + 参数）、`summaryLine`（`调用行 · 量化`）、`renderToolResult`（块 + 调用行）；每个工具只提供自己的参数摘要与量化字段
 - 收起成功时 `renderCall` 返回空，`renderResult` 用同一份标题拼出单行
 - 历史回放（`pi -c` / `-r`、`/tree`、`/reload`、压缩后重建）时渲染器拿到的 `executionStarted` 与 `argsComplete` 都是 `false`：调用行让位，标题只由结果行给出；实时流程靠 `argsComplete` 区分「参数已齐、尚未开始执行」那一帧
-- diff 配色分两层：底色由扩展按 `theme.appearance` 在深色 / 浅色两套 RGB 中切换（取值见 `DARK_DIFF_PALETTE`·`LIGHT_DIFF_PALETTE`），文字颜色取主题的 `toolDiffAdded`·`toolDiffRemoved`·`toolDiffContext`
+- diff 配色分两层：底色按 `theme.appearance` 在 `DARK_DIFF_PALETTE` 与 `LIGHT_DIFF_PALETTE` 间切换，从 `+` / `-` 铺满行尾，不盖住行号栏；正文调用 Pi 内置 `highlightCode` 按 hunk 做语法高亮，未知或未加载的语言回退为 `text`，`+` / `-` 取 `toolDiffAdded`·`toolDiffRemoved`，行号与省略符取 `toolDiffContext`
 
 ## 测试
 
-`test/render/minimal-tools.test.ts` 覆盖调用行、收起态单行、量化口径、错误块与展开，以及 diff / 预览的截断、折行对齐与极窄宽度。调用行的工具名与参数、图片回退、缺失参数、隐藏思考标签与搜索类工具的换壳各有用例。运行方式见[根 README](../../../README.md#测试)。
+`test/render/minimal-tools.test.ts` 覆盖调用行、收起态单行、量化口径、错误块与展开，以及 diff / 预览的语法高亮、多行词级配对、截断、折行对齐与极窄宽度。调用行的工具名与参数、图片回退、缺失参数、隐藏思考标签与搜索类工具的换壳各有用例。运行方式见[根 README](../../../README.md#测试)。
 
 ---
 

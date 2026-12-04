@@ -6,7 +6,8 @@
 import assert from "node:assert";
 import { homedir } from "node:os";
 import chalk from "chalk";
-import { Box, stripTerminalSequences, Text, visibleWidth } from "@earendil-works/pi-tui";
+import { initTheme } from "@earendil-works/pi-coding-agent";
+import { backgroundAnsi, Box, stripTerminalSequences, Text, visibleWidth } from "@earendil-works/pi-tui";
 import extend from "../../extensions/render/minimal-tools/index.ts";
 import { check, finish } from "../harness.ts";
 
@@ -407,7 +408,7 @@ check("展开提示使用 keybinding 配置", () => {
 	assert.ok(out.includes("ctrl+shift+o to expand"), out);
 });
 
-check("diff 深色底色：删除行正红、新增行正绿", () => {
+check("diff 深色底色：删除行正红、新增行正绿（含词级高亮）", () => {
 	const edit = renderers("edit");
 	const paints: Array<{ fg?: string; bg?: { r: number; g: number; b: number } }> = [];
 	const recording = {
@@ -422,19 +423,59 @@ check("diff 深色底色：删除行正红、新增行正绿", () => {
 	};
 	text(
 		edit.renderResult(
-			{ content: [{ type: "text", text: "ok" }], details: { diff: "-1 old\n+1 new" } },
+			{ content: [{ type: "text", text: "ok" }], details: { diff: "-1 const v = old\n+1 const v = new" } },
 			{ expanded: false, isPartial: false },
 			recording,
 			ctx({ args: { path: "a.ts" } }),
 		),
 	);
-	const tinted = (fg: string) => paints.filter((paint) => paint.fg === fg && paint.bg);
-	const removed = tinted("toolDiffRemoved");
-	const added = tinted("toolDiffAdded");
-	assert.ok(removed.length > 0 && added.length > 0, JSON.stringify(paints));
+	const addStart = paints.findIndex((paint) => paint.fg === "toolDiffAdded");
+	assert.ok(addStart > 0, JSON.stringify(paints));
+	const removed = paints.slice(0, addStart).filter((paint) => paint.bg);
+	const added = paints.slice(addStart).filter((paint) => paint.bg);
+	const uniqueBgs = (list: typeof removed) => new Set(list.map(({ bg }) => `${bg!.r},${bg!.g},${bg!.b}`)).size;
+	assert.ok(uniqueBgs(removed) >= 2 && uniqueBgs(added) >= 2, JSON.stringify(paints));
 	// 删除行底色红占绝对主导，新增行绿占绝对主导（含词级高亮那一档）。
 	for (const { bg } of removed) assert.ok(bg!.r > Math.max(bg!.g, bg!.b) * 10, JSON.stringify(bg));
 	for (const { bg } of added) assert.ok(bg!.g > Math.max(bg!.r, bg!.b) * 10, JSON.stringify(bg));
+});
+
+check("diff 浅色底色：删除行偏粉、新增行偏绿，且都是浅底（含词级高亮）", () => {
+	const edit = renderers("edit");
+	const paints: Array<{ fg?: string; bg?: { r: number; g: number; b: number } }> = [];
+	const recording = {
+		appearance: "light",
+		fg: (_name: string, text: string) => text,
+		bg: (_name: string, text: string) => text,
+		bold: (text: string) => text,
+		style: (text: string, opts: { fg?: string; bg?: { r: number; g: number; b: number } }) => {
+			paints.push(opts);
+			return text;
+		},
+	};
+	text(
+		edit.renderResult(
+			{ content: [{ type: "text", text: "ok" }], details: { diff: "-1 const v = old\n+1 const v = new" } },
+			{ expanded: false, isPartial: false },
+			recording,
+			ctx({ args: { path: "a.ts" } }),
+		),
+	);
+	const addStart = paints.findIndex((paint) => paint.fg === "toolDiffAdded");
+	assert.ok(addStart > 0, JSON.stringify(paints));
+	const removed = paints.slice(0, addStart).filter((paint) => paint.bg);
+	const added = paints.slice(addStart).filter((paint) => paint.bg);
+	const uniqueBgs = (list: typeof removed) => new Set(list.map(({ bg }) => `${bg!.r},${bg!.g},${bg!.b}`)).size;
+	assert.ok(uniqueBgs(removed) >= 2 && uniqueBgs(added) >= 2, JSON.stringify(paints));
+	// 浅色底：主通道与底色同色系，另两条通道至少 200（含词级高亮档），256 色下不退化为纯白。
+	for (const { bg } of removed) {
+		assert.ok(bg!.r > bg!.g && bg!.r > bg!.b && Math.min(bg!.g, bg!.b) >= 200, JSON.stringify(bg));
+		assert.notEqual(backgroundAnsi({ kind: "rgb", ...bg! }, "256color"), "\x1b[48;5;231m", JSON.stringify(bg));
+	}
+	for (const { bg } of added) {
+		assert.ok(bg!.g > bg!.r && bg!.g > bg!.b && Math.min(bg!.r, bg!.b) >= 200, JSON.stringify(bg));
+		assert.notEqual(backgroundAnsi({ kind: "rgb", ...bg! }, "256color"), "\x1b[48;5;231m", JSON.stringify(bg));
+	}
 });
 
 check("diff 组件同宽度重复渲染结果一致", () => {
@@ -504,10 +545,65 @@ check("diff 超宽行折成多行，内容完整且续行对齐行号列", () =>
 	const lines = component.render(40).map((line: string) => line.replace(/\s+$/, ""));
 	const rows = lines.filter((line: string) => line.includes("x"));
 	assert.ok(rows.length > 1, `长行应折成多行：${JSON.stringify(rows)}`);
-	assert.ok(rows[0]!.trimStart().startsWith("+127 "), JSON.stringify(rows[0]));
+	assert.ok(rows[0]!.trimStart().startsWith("127 + "), JSON.stringify(rows[0]));
 	assert.equal(rows[1]!.indexOf("x"), rows[0]!.indexOf("x"), "续行应与首段内容列对齐");
 	const body = lines.join("").replace(/\s+/g, "");
 	assert.ok(body.includes(`${"x".repeat(120)}END`), "折行后不得丢字符");
+});
+
+check("diff 行号独立在左不铺底，上下文正文取 text，省略符取 toolDiffContext", () => {
+	const edit = renderers("edit");
+	const fgCalls: Array<{ name: string; text: string }> = [];
+	const styleCalls: Array<{ text: string; fg?: string; bg?: unknown }> = [];
+	const recording = {
+		appearance: "dark",
+		fg: (name: string, value: string) => {
+			fgCalls.push({ name, text: value });
+			return value;
+		},
+		bg: (_name: string, value: string) => value,
+		bold: (value: string) => value,
+		style: (value: string, opts: { fg?: string; bg?: unknown }) => {
+			styleCalls.push({ text: value, ...opts });
+			return value;
+		},
+	};
+	const diff = ["    ...", "  7 */", "- 8 const a = old;", "+ 8 const a = new;", "  9 return a;"].join("\n");
+	const lines = edit
+		.renderResult({ content: [{ type: "text", text: "ok" }], details: { diff } }, { expanded: false, isPartial: false }, recording, ctx({ args: { path: "a.ts" } }))
+		.render(40)
+		.map((line: string) => line.replace(/\s+$/, ""));
+	// 省略符、上下文、删除、新增四类行的正文都落在同一列。
+	const colOf = (needle: string) => lines.find((line: string) => line.includes(needle))!.indexOf(needle);
+	assert.equal(colOf("..."), colOf("*/"), JSON.stringify(lines));
+	assert.equal(colOf("const a = old;"), colOf("*/"), JSON.stringify(lines));
+	assert.equal(colOf("const a = new;"), colOf("*/"), JSON.stringify(lines));
+	assert.equal(colOf("return a;"), colOf("*/"), JSON.stringify(lines));
+	// 增删行的行号只走 toolDiffContext 前景，不进入带 bg 的 style 调用；底色从 `- ` / `+ ` 起头。
+	assert.ok(fgCalls.some((c) => c.name === "toolDiffContext" && c.text === " 8 "), JSON.stringify(fgCalls));
+	assert.ok(styleCalls.every((c) => !c.text.includes("8")), JSON.stringify(styleCalls));
+	assert.ok(styleCalls.some((c) => c.fg === "toolDiffRemoved" && c.text.startsWith("- ") && c.bg), JSON.stringify(styleCalls));
+	assert.ok(styleCalls.some((c) => c.fg === "toolDiffAdded" && c.text.startsWith("+ ") && c.bg), JSON.stringify(styleCalls));
+	// 上下文行：行号用 toolDiffContext，代码正文用 text；省略符行整体用 toolDiffContext。
+	assert.ok(fgCalls.some((c) => c.name === "toolDiffContext" && c.text === " 7 "), JSON.stringify(fgCalls));
+	assert.ok(fgCalls.some((c) => c.name === "text" && c.text === "*/"), JSON.stringify(fgCalls));
+	assert.ok(fgCalls.some((c) => c.name === "text" && c.text === "return a;"), JSON.stringify(fgCalls));
+	assert.ok(fgCalls.some((c) => c.name === "toolDiffContext" && c.text.includes("...")), JSON.stringify(fgCalls));
+	assert.ok(!fgCalls.some((c) => c.name === "text" && c.text.includes("...")), JSON.stringify(fgCalls));
+
+	// 超宽新增行折行后：续行的行号栏留空且不铺底，底色仍从标记列对齐。
+	fgCalls.length = 0;
+	styleCalls.length = 0;
+	edit.renderResult(
+		{ content: [{ type: "text", text: "ok" }], details: { diff: `+ 8 ${"x".repeat(60)}` } },
+		{ expanded: false, isPartial: false },
+		recording,
+		ctx({ args: { path: "a.ts" } }),
+	).render(30);
+	assert.ok(fgCalls.some((c) => c.name === "toolDiffContext" && c.text === " 8 "), JSON.stringify(fgCalls));
+	assert.ok(fgCalls.some((c) => c.name === "toolDiffContext" && c.text === "   "), JSON.stringify(fgCalls));
+	assert.ok(styleCalls.some((c) => c.fg === "toolDiffAdded" && c.text === "+ "), JSON.stringify(styleCalls));
+	assert.ok(styleCalls.some((c) => c.fg === "toolDiffAdded" && c.text === "  "), JSON.stringify(styleCalls));
 });
 
 check("diff 折行不劈开宽字符", () => {
@@ -522,7 +618,7 @@ check("diff 折行不劈开宽字符", () => {
 	const lines = component.render(41).map((line: string) => line.replace(/\s+$/, ""));
 	for (const line of lines) assert.ok(visibleWidth(line) <= 41, `${visibleWidth(line)}`);
 	for (const row of lines.filter((line: string) => line.includes("中"))) {
-		assert.match(row.trim().replace(/^\+1 /, ""), /^中+$/, `每行只能是完整的宽字符：${JSON.stringify(row)}`);
+		assert.match(row.trim().replace(/^1 \+ /, ""), /^中+$/, `每行只能是完整的宽字符：${JSON.stringify(row)}`);
 	}
 	assert.ok(lines.join("").replace(/\s+/g, "").includes(content), "宽字符不得被折行拆散");
 });
@@ -578,7 +674,7 @@ check("diff 折行时 context 行的续行对齐内容列", () => {
 		ctx({ args: { path: "a.ts" } }),
 	);
 	const lines = component.render(40).map((line: string) => line.replace(/\s+$/, ""));
-	const rows = lines.filter((line: string) => /someFunction|alpha|beta|gamma|delta|epsilon|zeta/.test(line));
+	const rows = lines.filter((line: string) => /const|someFunction|alpha|beta|gamma|delta|epsilon|zeta/.test(line));
 	assert.ok(rows.length > 1, `context 长行应折成多行：${JSON.stringify(rows)}`);
 	assert.ok(rows[0]!.includes(" 12 "), JSON.stringify(rows[0]));
 	assert.equal(rows[1]!.search(/\S/), rows[0]!.indexOf("const"), "续行应与内容列对齐");
@@ -588,14 +684,14 @@ check("diff 折行时 context 行的续行对齐内容列", () => {
 
 check("diff 折行后词级高亮仍落在变化片段上", () => {
 	const edit = renderers("edit");
-	const seen: Array<{ text: string; bg?: string }> = [];
+	const seen: Array<{ text: string; fg?: string; bg?: unknown }> = [];
 	const markTheme = {
 		appearance: "dark",
 		fg: (_name: string, value: string) => value,
 		bg: (_name: string, value: string) => value,
 		bold: (value: string) => value,
-		style(value: string, opts: { fg?: string; bg?: string }) {
-			seen.push({ text: value, bg: opts.bg });
+		style(value: string, opts: { fg?: string; bg?: unknown }) {
+			seen.push({ text: value, fg: opts.fg, bg: opts.bg });
 			return value;
 		},
 	};
@@ -610,12 +706,66 @@ check("diff 折行后词级高亮仍落在变化片段上", () => {
 	const body = lines.join("").replace(/\s+/g, "");
 	assert.ok(body.includes(`${"a".repeat(100)}OLD`), body);
 	assert.ok(body.includes(`${"a".repeat(100)}NEW`), body);
-	// 变化后缀单独成段且用更亮的底色；其余片段用行级底色。
-	const changed = seen.find((entry) => entry.text === "NEW");
-	assert.ok(changed, `变化片段应独立上色：${JSON.stringify(seen)}`);
-	const plain = seen.find((entry) => entry.text.includes("aaa"));
-	assert.ok(plain, "未变化片段应成段");
-	assert.notEqual(changed!.bg, plain!.bg, "变化片段应使用更亮的底色");
+	// 变化后缀单独成段且用更亮的底色（即使跨折行）；其余片段用行级底色。
+	const addStart = seen.findIndex((entry) => entry.fg === "toolDiffAdded");
+	assert.ok(addStart > 0, JSON.stringify(seen));
+	const addSpans = seen.slice(addStart);
+	const plainAdd = addSpans.find((entry) => entry.text.includes("aaa"));
+	assert.ok(plainAdd, "未变化片段应成段");
+	const addedHighlight = addSpans
+		.filter((entry) => entry.bg && entry.bg !== plainAdd!.bg)
+		.map((entry) => entry.text)
+		.join("");
+	assert.equal(addedHighlight, "NEW", `变化片段应独立上色：${JSON.stringify(addSpans)}`);
+});
+
+check("diff 多行增删块保序配对并标出词级变化（含不等长与前置插入）", () => {
+	const edit = renderers("edit");
+	const collectHighlights = (diff: string) => {
+		const seen: Array<{ text: string; fg?: string; bg?: { r: number; g: number; b: number } }> = [];
+		const markTheme = {
+			appearance: "dark",
+			fg: (_name: string, value: string) => value,
+			bg: (_name: string, value: string) => value,
+			bold: (value: string) => value,
+			style(value: string, opts: { fg?: string; bg?: { r: number; g: number; b: number } }) {
+				seen.push({ text: value, fg: opts.fg, bg: opts.bg });
+				return value;
+			},
+		};
+		edit.renderResult(
+			{ content: [{ type: "text", text: "ok" }], details: { diff } },
+			{ expanded: false, isPartial: false },
+			markTheme,
+			ctx({ args: { path: "a.ts" } }),
+		).render(120);
+		const remHl = seen.filter((e) => e.bg?.r === 92).map((e) => e.text);
+		const addHl = seen.filter((e) => e.bg?.g === 71).map((e) => e.text);
+		return { remHl, addHl };
+	};
+	// 2 删 + 2 增：逐行配对高亮变化词。
+	const twoByTwo = collectHighlights(
+		[
+			"-10 style(value: string, opts: { fg?: string; bg?: foo }) {",
+			"-11   seen.push({ text: value, bg: opts.bg });",
+			"+10 style(value: string, opts: { fg?: string; bg?: bar }) {",
+			"+11   seen.push({ text: value, fg: opts.fg, bg: opts.bg });",
+		].join("\n"),
+	);
+	assert.ok(twoByTwo.remHl.includes("foo"), JSON.stringify(twoByTwo));
+	assert.ok(twoByTwo.addHl.includes("bar"), JSON.stringify(twoByTwo));
+	assert.ok(twoByTwo.addHl.some((t) => t.includes("fg: opts.fg")), JSON.stringify(twoByTwo));
+
+	// 1 删 + 2 增（首行插入新注释，次行修改原行）：仍跨位配对到真正被改的那一行。
+	const insertedBefore = collectHighlights(
+		[
+			"- 5 export function run(mode: \"old\") {",
+			"+ 5 // 新增说明注释",
+			"+ 6 export function run(mode: \"new\") {",
+		].join("\n"),
+	);
+	assert.ok(insertedBefore.remHl.includes("old"), JSON.stringify(insertedBefore));
+	assert.ok(insertedBefore.addHl.includes("new"), JSON.stringify(insertedBefore));
 });
 
 check("diff 中的 tab 展开为 3 个空格", () => {
@@ -625,8 +775,8 @@ check("diff 中的 tab 展开为 3 个空格", () => {
 		text(edit.renderResult({ content: [{ type: "text", text: "ok" }], details: { diff } }, { expanded: false, isPartial: false }, theme, ctx({ args: { path: "a.ts" } }))),
 	);
 	assert.equal(out.includes("\t"), false, JSON.stringify(out));
-	assert.match(out, /-1 {4}old/);
-	assert.match(out, /\+1 {4}new/);
+	assert.match(out, /1 - {4}old/);
+	assert.match(out, /1 \+ {4}new/);
 });
 
 check("diff 长行带词级高亮时不超宽", () => {
@@ -843,6 +993,185 @@ check("运行中不并块且不铺底", () => {
 	usedColors.clear();
 	assert.equal(text(r.renderResult({ content: [] }, running, theme, context)), " UPSTREAM_RESULT");
 	assert.equal(usedColors.size, 0, [...usedColors].join(","));
+});
+
+// ---------------------------------------------------------------- 18. 语法高亮（依赖 Pi 真实主题，置于末尾以免影响上方 mock 用例）
+check("edit 与 write 按文件后缀做语法高亮并叠加 diff 底色，未知后缀回退 text", () => {
+	initTheme("dark");
+	const ansiTheme = {
+		appearance: "dark",
+		fg: (name: string, value: string) => (name === "toolDiffAdded" ? `\x1b[38;2;104;183;141m${value}\x1b[39m` : value),
+		bg: (_name: string, value: string) => value,
+		bold: (value: string) => value,
+		style: (value: string, opts: { fg?: string; bg?: { r: number; g: number; b: number } }) => {
+			const bgAnsi = opts.bg ? `\x1b[48;2;${opts.bg.r};${opts.bg.g};${opts.bg.b}m` : "";
+			const fgAnsi = opts.fg === "toolDiffAdded" ? "\x1b[38;2;104;183;141m" : "";
+			return `${bgAnsi}${fgAnsi}${value}${fgAnsi ? "\x1b[39m" : ""}${bgAnsi ? "\x1b[49m" : ""}`;
+		},
+	};
+	const edit = renderers("edit");
+	const diff = [
+		"  1 export function demo(x: string) {",
+		"- 2   return \"old\";",
+		"+ 2   return \"new\";",
+		"  3 }",
+	].join("\n");
+	const editLines = edit
+		.renderResult({ content: [{ type: "text", text: "ok" }], details: { diff } }, { expanded: false, isPartial: false }, ansiTheme, ctx({ args: { path: "demo.ts" } }))
+		.render(60);
+	const plainEdit = editLines.map((line: string) => stripTerminalSequences(line).replace(/\s+$/, ""));
+	assert.ok(plainEdit.some((line: string) => line.includes('return "old";')), JSON.stringify(plainEdit));
+	assert.ok(plainEdit.some((line: string) => line.includes('return "new";')), JSON.stringify(plainEdit));
+	for (const line of editLines) assert.ok(visibleWidth(line) <= 60, `${visibleWidth(line)}`);
+	// 上下文行与增删行均带语法前景色，且增删行同时带行级底色与词级高亮底色。
+	const addRow = editLines.find((line: string) => stripTerminalSequences(line).includes('return "new";'))!;
+	assert.ok(addRow.includes("\x1b[38;2;"), `新增行缺少语法前景色：${JSON.stringify(addRow)}`);
+	assert.ok(addRow.includes("\x1b[48;2;2;40;0m"), `新增行缺少行级底色：${JSON.stringify(addRow)}`);
+	assert.ok(addRow.includes("\x1b[48;2;4;71;0m"), `新增行缺少词级高亮底色：${JSON.stringify(addRow)}`);
+	// 关键字与字符串着色不同（说明确实经过语法高亮，而非整行单一前景色）。
+	const fgColors = new Set([...addRow.matchAll(/\x1b\[38;2;\d+;\d+;\d+m/g)].map((m) => m[0]));
+	assert.ok(fgColors.size >= 3, `新增行应包含标记色 + 多种语法色：${JSON.stringify([...fgColors])}`);
+
+	// write 预览同样带语法高亮与新增行底色。
+	const write = renderers("write");
+	const writeLines = write
+		.renderResult(
+			{ content: [{ type: "text", text: "ok" }] },
+			{ expanded: false, isPartial: false },
+			ansiTheme,
+			ctx({ args: { path: "demo.ts", content: 'export const msg = "hi";' } }),
+		)
+		.render(60);
+	const writeFg = new Set([...writeLines[0]!.matchAll(/\x1b\[38;2;\d+;\d+;\d+m/g)].map((m) => m[0]));
+	assert.ok(writeFg.size >= 3, `write 预览应包含多种语法色：${JSON.stringify([...writeFg])}`);
+	assert.ok(writeLines[0]!.includes("\x1b[48;2;2;40;0m"), JSON.stringify(writeLines[0]));
+
+	// 未知后缀回退到 text 前景，不抛错也不误走 mdCodeBlock。
+	const unknownLines = edit
+		.renderResult({ content: [{ type: "text", text: "ok" }], details: { diff: "+ 1 plain line" } }, { expanded: false, isPartial: false }, ansiTheme, ctx({ args: { path: "notes.unknownext" } }))
+		.render(40);
+	assert.ok(stripTerminalSequences(unknownLines[0]!).includes("1 + plain line"), JSON.stringify(unknownLines[0]));
+	assert.ok(unknownLines[0]!.includes("\x1b[48;2;2;40;0m"), JSON.stringify(unknownLines[0]));
+
+	// getLanguageFromPath 有映射但 highlight.js 未内置的后缀（如 .tf / .graphql）同样回退 text，不落到 mdCodeBlock。
+	for (const file of ["main.tf", "schema.graphql"]) {
+		const unsupported = edit
+			.renderResult({ content: [{ type: "text", text: "ok" }], details: { diff: "- 1 old\n+ 1 new" } }, { expanded: false, isPartial: false }, ansiTheme, ctx({ args: { path: file } }))
+			.render(40);
+		assert.equal(unsupported[0]!.includes("\x1b[38;2;104;183;141m"), false, `${file} 不应误染 mdCodeBlock 绿字：${JSON.stringify(unsupported[0])}`);
+	}
+});
+
+check("语法高亮行与词级高亮行命中折行上限截断时不超宽且不劈断 ANSI", () => {
+	initTheme("dark");
+	const ansiTheme = {
+		appearance: "dark",
+		fg: (_name: string, value: string) => value,
+		bg: (_name: string, value: string) => value,
+		bold: (value: string) => value,
+		style: (value: string, opts: { fg?: string; bg?: { r: number; g: number; b: number } }) => {
+			const bgAnsi = opts.bg ? `\x1b[48;2;${opts.bg.r};${opts.bg.g};${opts.bg.b}m` : "";
+			return `${bgAnsi}${value}${bgAnsi ? "\x1b[49m" : ""}`;
+		},
+	};
+	const edit = renderers("edit");
+	const write = renderers("write");
+
+	// 高亮 edit 新增行（ASCII）触发 20 行折行上限。
+	const asciiLines = edit
+		.renderResult(
+			{ content: [{ type: "text", text: "ok" }], details: { diff: `+ 1 const s = "${"x".repeat(900)}";` } },
+			{ expanded: false, isPartial: false },
+			ansiTheme,
+			ctx({ args: { path: "a.ts" } }),
+		)
+		.render(40);
+	for (const line of asciiLines) assert.ok(visibleWidth(line) <= 40, `ASCII 高亮截断超宽：${visibleWidth(line)}`);
+	assert.ok(stripTerminalSequences(asciiLines[19]!).trimEnd().endsWith("…"), JSON.stringify(asciiLines[19]));
+
+	// 高亮 edit 上下文行（CJK）触发 20 行折行上限。
+	const cjkLines = edit
+		.renderResult(
+			{ content: [{ type: "text", text: "ok" }], details: { diff: `  1 // ${"中".repeat(500)}` } },
+			{ expanded: false, isPartial: false },
+			ansiTheme,
+			ctx({ args: { path: "a.ts" } }),
+		)
+		.render(41);
+	for (const line of cjkLines) assert.ok(visibleWidth(line) <= 41, `CJK 高亮截断超宽：${visibleWidth(line)}`);
+	assert.ok(stripTerminalSequences(cjkLines[19]!).trimEnd().endsWith("…"), JSON.stringify(cjkLines[19]));
+
+	// 高亮 write 预览长行触发 20 行折行上限。
+	const writeLines = write
+		.renderResult(
+			{ content: [{ type: "text", text: "ok" }] },
+			{ expanded: false, isPartial: false },
+			ansiTheme,
+			ctx({ args: { path: "a.json", content: `{"s":"${"a".repeat(900)}"}` } }),
+		)
+		.render(40);
+	for (const line of writeLines) assert.ok(visibleWidth(line) <= 40, `write 高亮截断超宽：${visibleWidth(line)}`);
+
+	// 无高亮词级 diff 跨越第 20 行截断边界：不超宽、不出现孤立 ESC 或字面量 [0m。
+	const wordCutDiff = `- 1 ${"a".repeat(658)}OLD12345${"b".repeat(100)}\n+ 1 ${"a".repeat(658)}NEW67890${"b".repeat(100)}`;
+	const wordCutLines = edit
+		.renderResult(
+			{ content: [{ type: "text", text: "ok" }], details: { diff: wordCutDiff } },
+			{ expanded: false, isPartial: false },
+			ansiTheme,
+			ctx({ args: { path: "notes.txt" } }),
+		)
+		.render(40);
+	for (const line of wordCutLines) {
+		assert.ok(visibleWidth(line) <= 40, `词级 diff 截断超宽：${visibleWidth(line)}`);
+		assert.equal(stripTerminalSequences(line).includes("[0m"), false, `不应泄漏字面 [0m：${JSON.stringify(line)}`);
+	}
+});
+
+check("多 hunk diff 跨省略分隔符高亮时不串扰词法状态", () => {
+	initTheme("dark");
+	const edit = renderers("edit");
+	const multiHunk = [
+		"  1 /* unclosed block comment",
+		"- 2 old",
+		"+ 2 new",
+		"    ...",
+		" 50 export function ok(n: number) { return n + 1; }",
+	].join("\n");
+	const lines = edit
+		.renderResult({ content: [{ type: "text", text: "ok" }], details: { diff: multiHunk } }, { expanded: false, isPartial: false }, theme, ctx({ args: { path: "a.ts" } }))
+		.render(80);
+	const hunk2 = lines.find((line: string) => stripTerminalSequences(line).includes("export function ok"))!;
+	const fgColors = new Set([...hunk2.matchAll(/\x1b\[38;2;\d+;\d+;\d+m/g)].map((m) => m[0]));
+	assert.ok(fgColors.size >= 3, `后一 hunk 应保持多种语法色而非整行注释灰：${JSON.stringify([...fgColors])}`);
+});
+
+check("system 主题下 dim 样式在行首与折行切片中正确保留并收口", () => {
+	initTheme("system");
+	const ansiTheme = {
+		appearance: "dark",
+		fg: (_name: string, value: string) => value,
+		bg: (_name: string, value: string) => value,
+		bold: (value: string) => value,
+		style: (value: string, opts: { fg?: string; bg?: { r: number; g: number; b: number } }) => {
+			const bgAnsi = opts.bg ? `\x1b[48;2;${opts.bg.r};${opts.bg.g};${opts.bg.b}m` : "";
+			return `${bgAnsi}${value}${bgAnsi ? "\x1b[49m" : ""}`;
+		},
+	};
+	const edit = renderers("edit");
+	const diff = ["  1 // full comment", "+ 2 const a = 1; // comment wraps onto next line here"].join("\n");
+	const lines = edit
+		.renderResult({ content: [{ type: "text", text: "ok" }], details: { diff } }, { expanded: false, isPartial: false }, ansiTheme, ctx({ args: { path: "a.ts" } }))
+		.render(30);
+	// 行首注释保留开启 \x1b[2m 并以 \x1b[22m 收口。
+	assert.ok(lines[0]!.includes("\x1b[2m// full comment\x1b[22m"), JSON.stringify(lines[0]));
+	// 折行注释：首行带 \x1b[2m 的片段必须以 \x1b[22m 收口，续行同样重新开启 \x1b[2m 并收口。
+	const wrappedCommentRows = lines.filter((line: string) => /\/\/|comment|wraps|next/.test(stripTerminalSequences(line)) && !stripTerminalSequences(line).includes("full comment"));
+	assert.ok(wrappedCommentRows.length >= 2, JSON.stringify(wrappedCommentRows));
+	for (const row of wrappedCommentRows) {
+		assert.ok(row.includes("\x1b[2m"), `续行缺少 dim 开启：${JSON.stringify(row)}`);
+		assert.ok(row.includes("\x1b[22m"), `折行缺少 dim 收口：${JSON.stringify(row)}`);
+	}
 });
 
 finish();
