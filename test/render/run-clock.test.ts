@@ -1,5 +1,5 @@
 /**
- * run-clock 验证：输入框上方计时行的文案、字形与跑马灯、思考耗时与计时生命周期。
+ * run-clock 验证：输入框上方计时行的文案、字形与跑马灯、思考耗时、空转提示与计时生命周期。
  *
  * harness 的异步用例并行执行，事件驱动带状态，这里合成一条串行用例。
  *
@@ -7,7 +7,7 @@
  */
 import assert from "node:assert";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
-import extend, { clockText, glyphAt, marqueeAnsi, pickVerb } from "../../extensions/render/run-clock/index.ts";
+import extend, { clockText, glyphAt, idleText, marqueeAnsi, pickVerb } from "../../extensions/render/run-clock/index.ts";
 import { check, finish } from "../harness.ts";
 
 type Handler = (event: unknown, ctx: unknown) => void | Promise<void>;
@@ -20,8 +20,12 @@ const rawWidgets: string[][] = [];
 /** setWorkingVisible 的入参，按调用顺序。 */
 const workingVisible: boolean[] = [];
 /** 只做去色，widget 的组件工厂按需调用；`appearance` 由用例切换，校验两套色标。 */
+const fgTokens: Array<[string, string]> = [];
 const theme = {
-	fg: (_color: string, text: string) => text,
+	fg: (color: string, text: string) => {
+		fgTokens.push([color, text]);
+		return text;
+	},
 	appearance: "dark" as "dark" | "light",
 	getColorMode: () => "truecolor",
 } as any;
@@ -89,6 +93,9 @@ function sequence(values: number[]): () => number {
 	return () => values[index++ % values.length]!;
 }
 
+/** 等真实时间过去：重绘靠 120ms 的 setInterval，只有让出宏任务才能看到下一拍。 */
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 check("文案：耗时按分钟 / 小时换算，不足一分钟按秒", () => {
 	const elapsed = (ms: number) => clockText("Brewing", ms, 0);
 	assert.equal(elapsed(0), "Brewing… (1s)");
@@ -123,6 +130,20 @@ check("文案：思考耗时只在思考进行中出现，不足一秒按一秒�
 	// 不在思考中就没有这一格（思考结束后同样没有）。
 	assert.equal(clockText("Brewing", 1000, 0), "Brewing… (1s)");
 	assert.equal(clockText("Brewing", 1000, 564), "Brewing… (1s · ↓ 564 tokens)");
+});
+
+check("文案：静默到阈值才补一格 no output，排在最后", () => {
+	assert.equal(idleText(undefined), undefined);
+	assert.equal(idleText(19_999), undefined);
+	assert.equal(idleText(20_000), "no output 20s");
+	assert.equal(idleText(105_000), "no output 1m 45s");
+	// 阈值前不出现，到阈值才补；与思考格并列时排在它后面。
+	assert.equal(clockText("Brewing", 20_000, 0, undefined, 19_999), "Brewing… (20s)");
+	assert.equal(clockText("Brewing", 20_000, 0, undefined, 20_000), "Brewing… (20s · no output 20s)");
+	assert.equal(
+		clockText("Brewing", 400_000, 3000, 2000, 105_000),
+		"Brewing… (6m 40s · ↓ 3.0k tokens · thinking for 2s · no output 1m 45s)",
+	);
 });
 
 check("token 数按 Pi footer 的口径缩写", () => {
@@ -260,6 +281,31 @@ check("计时生命周期：字形与跑马灯在跑、思考耗时只在思考�
 	await emit("message_end", { message: { role: "user", content: [] } });
 	await emit("message_end", { message: { role: "toolResult", content: [] } });
 	assert.equal(widgets.length, painted, "不该为这些消息改写文案");
+
+	// 静默到阈值：没有流式与工具事件时补一格空转，并取告警色。
+	const realNow = Date.now;
+	let clockOffset = 0;
+	Date.now = () => realNow() + clockOffset;
+	clockOffset += 21_000;
+	await sleep(260);
+	assert.ok(lastWidget()!.endsWith("· no output 21s)"), `空转格应排在最后且括号闭合：${lastWidget()}`);
+	assert.ok(
+		fgTokens.some(([color, text]) => color === "warning" && text === "no output 21s"),
+		`空转这一格应取告警色：${JSON.stringify(fgTokens.slice(-4))}`,
+	);
+
+	// 工具开始执行：这段静默有自己的进度行，长时间不出事件的工具也不算空转。
+	await emit("tool_execution_start", { toolCallId: "t1", toolName: "bash", args: {} });
+	clockOffset += 25_000;
+	await sleep(260);
+	assert.ok(!lastWidget()!.includes("no output"), `工具执行期间不该报空转：${lastWidget()}`);
+
+	// 工具结束：空转从这一刻重新计，再满 21 秒又补回来。
+	await emit("tool_execution_end", { toolCallId: "t1", toolName: "bash", args: {} });
+	clockOffset += 21_000;
+	await sleep(260);
+	assert.ok(lastWidget()!.includes("no output 21s"), `工具结束后空转重新计：${lastWidget()}`);
+	Date.now = realNow;
 
 	// 停表：清掉计时器，移除 widget，把 working 行还回去。
 	await emit("agent_end");

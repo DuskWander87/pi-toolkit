@@ -1,6 +1,6 @@
 # run-clock
 
-把「这次请求已经跑了多久、生成了多少 token、这一轮思考了多久」显示在输入框上方一行：`✳ Perusing… (5s · ↓ 564 tokens · thinking for 2s)`。一条计时器贯穿整段请求，思考、流式输出与工具执行都不停表。请求期间 Pi 的 working 行整行关闭，不留 spinner 与默认文案，位置由一个 `aboveEditor` widget 提供；请求结束后计时行消失，working 行的可见性交还 Pi 的默认设置。动词每次请求抽一个、请求期间不变，配合跑马灯与来回跳的字形一起动。工具调用条数交给 `tool-run-groups` 的摘要行，这一行不重复统计。
+把「这次请求已经跑了多久、生成了多少 token、这一轮思考了多久」显示在输入框上方一行：`✳ Perusing… (5s · ↓ 564 tokens · thinking for 2s)`。一条计时器贯穿整段请求，思考、流式输出与工具执行都不停表。请求期间 Pi 的 working 行整行关闭，不留 spinner 与默认文案，位置由一个 `aboveEditor` widget 提供；请求结束后计时行消失，working 行的可见性交还 Pi 的默认设置。动词每次请求抽一个、请求期间不变，配合跑马灯与来回跳的字形一起动。这一行取代了 Pi 的 working 行，得多报一件事：静默到 20 秒就补一格 `no output 23s`，否则「模型在长思考」与「请求已经挂住」在屏幕上长得一模一样。工具执行期间不出这一格，那段时间有工具自己的进度行。工具调用条数交给 `tool-run-groups` 的摘要行，这一行不重复统计。
 
 ## 预览
 
@@ -20,10 +20,11 @@
 | 模型正在思考 | `✳ Pollinating… (12s · ↓ 243 tokens · thinking for 4s)` |
 | 思考结束 | 那一格撤掉，回到 `✳ Pollinating… (12s · ↓ 243 tokens)` |
 | 生成量上千 | `✳ Pollinating… (4m 48s · ↓ 23k tokens)` |
+| 静默到 20 秒 | `✳ Pollinating… (6m 19s · ↓ 3.0k tokens · no output 23s)` |
 | 超过一小时 | `✳ Pollinating… (1h 5m · ↓ 120k tokens)` |
 | 请求结束 | 计时行消失；working 行的可见性交还 Pi 的默认设置（下一次请求仍被本扩展关闭） |
 
-耗时从 `agent_start` 起表，换算与 Pi 自己的工具耗时同一口径：不足一分钟按秒（`42s`），到分钟换成 `5m 18s`，到小时换成 `1h 5m`；秒以下的小数去掉了，否则这一行每秒都在闪。省略号表示请求还在进行。token 数取累计的生成量（`usage.output`，含推理 token），工具结果消息不计入；显示时按 Pi footer 的同一口径缩写：千以下原样，万以下一位小数（`2.5k`），百万以下四舍五入到千（`23k`），千万以下一位小数（`2.5M`），再往上取整（`13M`）。思考耗时用同一套耗时换算，统计的是当前这一块思考，多轮之间不累加。只在 TUI 模式动作；print / RPC 模式不动输入框上方与 working 行。
+耗时从 `agent_start` 起表，换算与 Pi 自己的工具耗时同一口径：不足一分钟按秒（`42s`），到分钟换成 `5m 18s`，到小时换成 `1h 5m`；秒以下的小数去掉了，否则这一行每秒都在闪。省略号表示请求还在进行。token 数取累计的生成量（`usage.output`，含推理 token），工具结果消息不计入；显示时按 Pi footer 的同一口径缩写：千以下原样，万以下一位小数（`2.5k`），百万以下四舍五入到千（`23k`），千万以下一位小数（`2.5M`），再往上取整（`13M`）。思考耗时用同一套耗时换算，统计的是当前这一块思考，多轮之间不累加。空转那一格取告警色，统计的是距最近一次流式或工具事件的时间；不到 20 秒不出现，工具执行期间也不出现。只在 TUI 模式动作；print / RPC 模式不动输入框上方与 working 行。
 
 ## 特性
 
@@ -35,7 +36,7 @@
 
 ### 颜色
 
-色标按主题明暗分两套：暗色主题 `#d77757` → `#e3997a`，浅色主题压深到 `#a8492f` → `#b85c3a`，浅底上也能看清。字形取色标起点色，与动词连成一体；耗时、用量、思考三格用主题的 `muted`，与动词拉开层次。颜色按主题的终端色彩模式生成，256 色终端自动降级。
+色标按主题明暗分两套：暗色主题 `#d77757` → `#e3997a`，浅色主题压深到 `#a8492f` → `#b85c3a`，浅底上也能看清。字形取色标起点色，与动词连成一体；耗时、用量、思考三格用主题的 `muted`，与动词拉开层次；空转那一格用主题的 `warning`，也是这一行里唯一的告警色。颜色按主题的终端色彩模式生成，256 色终端自动降级。
 
 ## 安装
 
@@ -54,6 +55,7 @@ pi remove ./pi-toolkit/extensions/render/run-clock    # 卸载
 - 计时覆盖整段请求；模型思考、流式输出与工具执行都算在内
 - 用量只算生成：输入与缓存读写不进这一行，那部分看 Pi 的 footer
 - 思考那一格只在思考进行中出现：思考一结束就撤掉，所以它不会留在请求后面，也不会跨轮累加
+- 空转那一格统计的是「距最近一次流式或工具事件」：正文在流、思考在走、工具在跑时都没有它，只有屏幕上除了这一行什么都没变，它才一秒一秒往上跳
 - 行首不再有 Pi 的 spinner，请求期间 Pi 的 working 行整行关闭；这一行取代它
 - 动词从固定词表（`Pollinating`、`Pondering`、`Tinkering` 等 30 个）里随机抽，每次请求换一个；同一请求内保持不变，抽到上一次用过的词时重抽一次
 
@@ -68,7 +70,7 @@ pi remove ./pi-toolkit/extensions/render/run-clock    # 卸载
 
 ### 依赖
 
-- `ui.setWidget`、`ui.setWorkingVisible`，以及 `agent_start` / `agent_end` / `message_end` / `message_update` 四个事件
+- `ui.setWidget`、`ui.setWorkingVisible`，以及 `agent_start` / `agent_end` / `message_start` / `message_end` / `message_update` / `turn_start` / `tool_execution_start` / `tool_execution_update` / `tool_execution_end` 九个事件
 - 思考耗时读 `message_update` 里的 `thinking_start` / `thinking_end`：供应商不把思考作为独立块流式下发的，这一格不出现
 - widget 的位置、宽度与背景由 Pi 提供，不在本扩展控制范围内；Pi 改版后文案可能不再显示在预期位置
 - `agent_end` 时用 `setWidget(key, undefined)` 清掉计时行，并 `setWorkingVisible(true)` 把可见性交还 Pi 的默认设置，避免 `false` 残留到本扩展没接住的请求
@@ -78,6 +80,8 @@ pi remove ./pi-toolkit/extensions/render/run-clock    # 卸载
 - 请求结束后计时行消失，历史回放里没有这段耗时、用量与思考
 - token 数在每条助手消息结束时更新：流式正文期间数字不动，一轮回复结束或转入下一次工具调用时跳一次；Pi 的流式事件不带可靠的实时用量
 - 动画按 120ms 一节重绘，一个请求期间约每秒 8 次 `setWidget`；同一节内文案与字形都没变时跳过重绘
+- 空转只看有没有事件，分不出「网关没转发」与「模型端在长思考但不往流里吐字」；两者在这一行上都表现为 `no output` 一直往上跳，只能靠中断确认
+- 工具执行期间这一格不出现，所以工具自己卡死时屏幕上是安静的：这段静默只有工具行可看，本扩展不再重复报警
 - 思考耗时与整段耗时用同一套换算，不足一秒记作一秒；思考块之间的间隙不计入任何一格
 - Pi 默认 working 行里的中断提示（`esc to interrupt`）请求期间不再显示；中断键仍可用
 - 与其它占用输入框上方 widget 或改写 working 行的扩展在同一位置重合时，最后写入的那个生效
@@ -91,16 +95,18 @@ pi remove ./pi-toolkit/extensions/render/run-clock    # 卸载
 ## 实现原理
 
 - `agent_start`：抽一个与上一次不同的动词、记下起点、清掉上一轮的思考状态，关掉 working 行，立刻写一次计时行，之后每 120ms 重绘
+- `turn_start` / `message_start` / `message_update`：把「最近一次活动时间」推到当下，空转那一格从它起算
+- `tool_execution_start` / `tool_execution_end`：记下正在执行的工具 id，期间空转那一格不出；`tool_execution_update` 只把活动时间往前推
 - `message_end`：助手消息带用量时把 `usage.output` 累加进本次请求并立即重绘
-- `message_update`：`thinking_start` 记下起点、`thinking_end` 清掉它，两次都立即重绘；其它流式事件直接返回
+- `message_update`：`thinking_start` 记下起点、`thinking_end` 清掉它，两次都立即重绘；其它流式事件只算活动
 - `agent_end`：清掉 `setInterval`，移除计时行，并把 working 行的可见性交还 Pi 的默认设置
-- 文案格式固定为 `<字形> <动词>… (<耗时> · ↓ <tokens> tokens · thinking for <耗时>)`，缺哪格就整段省掉；耗时按秒 → `5m 18s` → `1h 5m` 换算，tokens 按 footer 口径缩写，位数固定，逐拍重绘不抖动
+- 文案格式固定为 `<字形> <动词>… (<耗时> · ↓ <tokens> tokens · thinking for <耗时> · no output <耗时>)`，缺哪格就整段省掉；耗时按秒 → `5m 18s` → `1h 5m` 换算，tokens 按 footer 口径缩写，位数固定，逐拍重绘不抖动
 - 字形与跑马灯都只依赖「距起表多少毫秒」：字形按 `floor(ms / 120) % 12` 取帧，跑马灯把 `ms` 归一成 0~1 的相位后逐字符取色，因此掉帧只是跳过一拍，不会累积偏移
 - 动词与省略号用 `foregroundAnsi` 逐字符设前景色，色标按 `theme.appearance` 在两套之间选，末尾以 `\x1b[39m` 复位，再接 `theme.fg("muted", …)` 的后缀
 
 ## 测试
 
-`test/render/run-clock.test.ts` 覆盖文案口径（字形、动词 + 省略号 + 括号、耗时按秒 / `5m 18s` / `1h 5m` 换算、token 单复数与 `k` / `M` 缩写、无用量时只报耗时、思考格的出现与撤掉）、动词抽取（词表边界、抽到上一次的词时重抽）、字形帧序（12 帧来回走、同一拍不跳字）与跑马灯（逐字符设色含省略号、亮带落在词中间、相位推进后亮带移动、深浅两套色标），以及计时生命周期（关掉 working 行、起表、多轮累加且动词不变、非思考事件不重写、思考格随起止出现与撤掉、非助手消息不重写、停表、清掉计时器、移除计时行并交还 working 行可见性、下一次请求重新起算、print 模式不动手）。运行方式见[根 README](../../../README.md#测试)。
+`test/render/run-clock.test.ts` 覆盖文案口径（字形、动词 + 省略号 + 括号、耗时按秒 / `5m 18s` / `1h 5m` 换算、token 单复数与 `k` / `M` 缩写、无用量时只报耗时、思考格的出现与撤掉、空转格到阈值才补且排在最后）、动词抽取（词表边界、抽到上一次的词时重抽）、字形帧序（12 帧来回走、同一拍不跳字）与跑马灯（逐字符设色含省略号、亮带落在词中间、相位推进后亮带移动、深浅两套色标），以及计时生命周期（关掉 working 行、起表、多轮累加且动词不变、非思考事件不重写、思考格随起止出现与撤掉、静默 21 秒后补出告警色的空转格、工具执行 25 秒仍不补也不误报、工具结束后重新计满 21 秒再补回来、非助手消息不重写、停表、清掉计时器、移除计时行并交还 working 行可见性、下一次请求重新起算、print 模式不动手）。运行方式见[根 README](../../../README.md#测试)。
 
 ---
 
