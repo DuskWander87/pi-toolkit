@@ -8,15 +8,17 @@
  */
 
 import { type ExtensionAPI, DEFAULT_MAX_BYTES, getMarkdownTheme, truncateHead } from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, Text } from "@earendil-works/pi-tui";
+import { type Component, Container, Markdown, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type AgentConfig, discoverAgents, formatAgentCatalog } from "./agents.ts";
 import {
 	type DispatchDefaults,
 	type TaskResult,
+	type TaskStatus,
 	type Usage,
 	emptyUsage,
 	mapWithConcurrencyLimit,
+	preview,
 	runAgent,
 } from "./run.ts";
 
@@ -43,30 +45,244 @@ function formatTokens(count: number): string {
 	return `${(count / 1000000).toFixed(1)}M`;
 }
 
+/**
+ * 用量：`↑输入 ↓输出`。
+ *
+ * 不写 `ctx`：它和输入基本同量级，多一段就少一个任务摘要的宽度；展开态也看不到它。
+ */
 function formatUsage(usage: Usage): string {
 	const parts: string[] = [];
 	if (usage.input) parts.push(`↑${formatTokens(usage.input)}`);
 	if (usage.output) parts.push(`↓${formatTokens(usage.output)}`);
-	if (usage.contextTokens) parts.push(`ctx:${formatTokens(usage.contextTokens)}`);
 	return parts.join(" ");
-}
-
-/** 单行预览：折叠换行，超长截断。 */
-function preview(text: string, max: number): string {
-	const flat = text.replace(/\s*\r?\n\s*/g, " ").trim();
-	return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
 function isFailed(result: TaskResult): boolean {
 	return result.status === "failed" || result.status === "aborted";
 }
 
-/** 状态标记。 */
-function statusMark(result: TaskResult, theme: { fg(token: string, text: string): string }): string {
-	if (result.status === "completed") return theme.fg("success", "✓");
-	if (result.status === "aborted") return theme.fg("warning", "⏹");
-	if (result.status === "failed") return theme.fg("error", "✗");
-	return theme.fg("warning", "⏳");
+/**
+ * braille 旋转帧，一帧 120ms。
+ *
+ * 每帧都是 Narrow 且宽度一致，逐帧切换不会让整行横向抖动；emoji 规则也不会接管它们。
+ */
+const SPIN_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/** 一帧的时长，同时也是收起态的重绘间隔。 */
+const SPIN_TICK_MS = 120;
+/** 展开态的重绘间隔：每帧都要重排正文，按秒跑就够。 */
+const EXPANDED_TICK_MS = 1000;
+
+/**
+ * 当前该显示哪一帧。
+ *
+ * 帧号由时间算而不是渲染次数：重绘次数取决于 invalidate 的调用节奏，不能拿来当计数器。
+ */
+export function spinGlyph(now: number): string {
+	return SPIN_FRAMES[Math.floor(now / SPIN_TICK_MS) % SPIN_FRAMES.length]!;
+}
+
+/**
+ * 状态标记，后面统一跟一列空格。
+ *
+ * 四个图标都只占一列：两列的 `⏳` 会让 `✓` 行与运行中行的正文起点差一格，
+ * 补空格又会写出 `✓  43s` 这种双空格。排队用 `∙`，与分隔符 `·` 区分开。
+ */
+function statusMark(status: TaskStatus, theme: RenderTheme, now: number): string {
+	const mark =
+		status === "completed"
+			? theme.fg("success", "✓")
+			: status === "failed"
+				? theme.fg("error", "✗")
+				: status === "aborted"
+					? theme.fg("warning", "⏹")
+					: status === "running"
+						? theme.fg("warning", spinGlyph(now))
+						: theme.fg("muted", "∙");
+	return `${mark} `;
+}
+
+interface RenderTheme {
+	fg(token: string, text: string): string;
+	bold(text: string): string;
+}
+
+/** 秒以下不带小数，其余 `1m 30s` / `1h 2m`。 */
+function formatDuration(ms: number): string {
+	const seconds = Math.max(0, ms) / 1000;
+	if (seconds < 60) return `${Math.round(seconds)}s`;
+	const total = Math.floor(seconds);
+	const minutes = Math.floor(total / 60);
+	const rest = total % 60;
+	if (minutes < 60) return `${minutes}m ${rest}s`;
+	return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** 行内时钟状态：挂在 render context 的 `state` 上，跨 call / result 两个槽共享。 */
+interface ClockState {
+	startedAt?: number;
+	interval?: ReturnType<typeof setInterval>;
+	/** 当前定时器的间隔。展开态与收起态节奏不同，切槽时要重建。 */
+	intervalMs?: number;
+}
+
+interface ClockContext {
+	state: ClockState;
+	executionStarted: boolean;
+	invalidate(): void;
+	durationMs?: number;
+	expanded?: boolean;
+}
+
+/**
+ * 运行中按帧重绘，结束后停掉定时器。
+ *
+ * 收起态逐帧跑 spinner；展开态每次重绘都要重排正文，按秒重绘就够。
+ */
+function ensureClock(context: ClockContext, isPartial: boolean): void {
+	const state = context.state;
+	if (context.executionStarted && state.startedAt === undefined) state.startedAt = Date.now();
+	const tick = context.expanded ? EXPANDED_TICK_MS : SPIN_TICK_MS;
+	if (isPartial) {
+		if (state.interval !== undefined && state.intervalMs !== tick) {
+			clearInterval(state.interval);
+			state.interval = undefined;
+		}
+		if (state.interval === undefined) {
+			state.interval = setInterval(() => context.invalidate(), tick);
+			state.intervalMs = tick;
+			// 组件被丢弃后不会再有渲染来停表：没人看的定时器不该拖住进程退出。
+			state.interval.unref?.();
+		}
+	}
+	if (!isPartial && state.interval !== undefined) {
+		clearInterval(state.interval);
+		state.interval = undefined;
+	}
+}
+
+/**
+ * 单个任务的用时。
+ *
+ * 优先用任务自己的起止时间（存进 details，transcript 回放时还在）；没有起止时间的老记录
+ * 就不显示用时，只留用量。
+ */
+function taskTimer(task: TaskResult, context: ClockContext, isPartial: boolean): string | undefined {
+	// 排队中的任务还没有开始，不能借用整行时钟。
+	if (task.status === "pending") return undefined;
+	ensureClock(context, isPartial);
+	const start = task.startedAt ?? context.state.startedAt;
+	if (start === undefined) return undefined;
+	if (task.finishedAt !== undefined) return formatDuration(task.finishedAt - start);
+	return formatDuration(Date.now() - start);
+}
+
+interface Part {
+	text: string;
+	/** 越大越先被丢掉：步骤 3、用量 1；任务摘要与用时都是 0，不参与丢弃。 */
+	priority: number;
+	/** 与前一段的连接符。 */
+	sep: string;
+	/** 可缩小：整行仍放不下时先把它重排到剩余列宽，排在它后面的用时因此不会被截掉。 */
+	shrink?(cols: number): string;
+}
+
+/**
+ * 按优先级把一段行放到给定列宽里。
+ *
+ * 先丢步骤和用量；仍放不下就把可缩小的段（任务摘要）缩到剩余列宽，用时保留；
+ * 再放不下才硬截断。
+ */
+function fitLine(mark: string, parts: Part[], width: number): string {
+	const kept = [...parts];
+	const build = () => kept.reduce((line, part) => line + part.sep + part.text, mark);
+	let line = build();
+	while (visibleWidth(line) > width) {
+		let dropIndex = -1;
+		let dropPriority = 0;
+		for (let i = 0; i < kept.length; i++) {
+			if (kept[i].priority > dropPriority) {
+				dropPriority = kept[i].priority;
+				dropIndex = i;
+			}
+		}
+		if (dropIndex < 0) break;
+		kept.splice(dropIndex, 1);
+		line = build();
+	}
+	const shrinkIndex = kept.findIndex((part) => part.shrink !== undefined);
+	if (visibleWidth(line) > width && shrinkIndex >= 0) {
+		const part = kept[shrinkIndex];
+		const shrink = part.shrink;
+		if (shrink) {
+			const others = kept.reduce(
+				(sum, item, index) => (index === shrinkIndex ? sum : sum + visibleWidth(item.sep) + visibleWidth(item.text)),
+				visibleWidth(mark),
+			);
+			kept[shrinkIndex] = { ...part, text: shrink(Math.max(0, width - others - visibleWidth(part.sep))) };
+			line = build();
+		}
+	}
+	return truncateToWidth(line, width, "…");
+}
+
+/** 宽度自适应的一行状态。 */
+class AgentLine implements Component {
+	constructor(
+		private readonly mark: string,
+		private readonly parts: Part[],
+	) {}
+
+	render(width: number): string[] {
+		return [fitLine(this.mark, this.parts, width)];
+	}
+
+	/** 每次渲染现算，没有缓存要清。 */
+	invalidate(): void {}
+}
+
+/** 宽度自适应的标题行：`Agent(agent: task…)`。 */
+class AgentHeader implements Component {
+	constructor(private readonly build: (width: number) => string) {}
+
+	render(width: number): string[] {
+		// 头部（`Agent(agent)` 与并行计数）不受任务摘要那套预算约束，窄窗口下要在这里兜住：
+		// 超宽的行会让 pi-tui 的绘制循环报错并停掉整个界面。
+		return [truncateToWidth(this.build(width), width, "…")];
+	}
+
+	/** 每次渲染现算，没有缓存要清。 */
+	invalidate(): void {}
+}
+
+/** 并行任务的 agent 计数：`scout × 2 · planner × 1`。种类过多时只留总数。 */
+function parallelLabel(agents: string[]): string {
+	const counts = new Map<string, number>();
+	for (const agent of agents) counts.set(agent, (counts.get(agent) ?? 0) + 1);
+	if (counts.size > 2) return String(agents.length);
+	return [...counts].map(([agent, count]) => `${agent} × ${count}`).join(" · ");
+}
+
+/** 标题行：`Agent(label: task)`，任务摘要按剩余列宽截断。 */
+function headerText(label: string, task: string | undefined, width: number, theme: RenderTheme): string {
+	const open = theme.fg("toolTitle", theme.bold("Agent")) + theme.fg("muted", "(");
+	const close = theme.fg("muted", ")");
+	const head = `${open}${theme.fg("accent", label)}`;
+	if (!task) return `${head}${close}`;
+	const budget = width - visibleWidth(head) - visibleWidth(close) - 2;
+	if (budget < 4) return `${head}${close}`;
+	return `${head}${theme.fg("muted", ":")} ${theme.fg("dim", preview(task, budget))}${close}`;
+}
+
+/** 所有任务的用量之和。 */
+function totalUsage(results: TaskResult[]): Usage {
+	return results.reduce(
+		(total, result) => ({
+			input: total.input + result.usage.input,
+			output: total.output + result.usage.output,
+			contextTokens: total.contextTokens + result.usage.contextTokens,
+		}),
+		emptyUsage(),
+	);
 }
 
 /** 所有任务的结果正文加起来的可用字节数：并行跑满时也不会一次灌满主上下文。 */
@@ -220,6 +436,7 @@ export default function (pi: ExtensionAPI) {
 
 			if (single) {
 				const agent = findAgent(params.agent!);
+				const startedAt = Date.now();
 				const live: TaskResult = {
 					agent: agent.name,
 					source: agent.source,
@@ -227,6 +444,7 @@ export default function (pi: ExtensionAPI) {
 					status: "running",
 					output: "",
 					usage: emptyUsage(),
+					startedAt,
 				};
 				const result = await runAgent({
 					agent,
@@ -234,9 +452,10 @@ export default function (pi: ExtensionAPI) {
 					defaults,
 					cwd: ctx.cwd,
 					signal,
-					onProgress: ({ output, usage }) => {
+					onProgress: ({ output, usage, step }) => {
 						live.output = output;
 						live.usage = usage;
+						live.step = step;
 						onUpdate?.({
 							content: [{ type: "text" as const, text: output || "(运行中…)" }],
 							details: build("single", [{ ...live }]),
@@ -250,7 +469,7 @@ export default function (pi: ExtensionAPI) {
 							text: isFailed(result) ? `[${result.status}] ${bodyText(result)}` : bodyText(result),
 						},
 					],
-					details: build("single", [result]),
+					details: build("single", [{ ...result, startedAt, finishedAt: Date.now() }]),
 					isError: isFailed(result),
 				};
 			}
@@ -274,18 +493,19 @@ export default function (pi: ExtensionAPI) {
 			};
 
 			await mapWithConcurrencyLimit(items, MAX_CONCURRENCY, async (item, index) => {
+				const startedAt = Date.now();
 				const result = await runAgent({
 					agent: findAgent(item.agent),
 					task: item.task,
 					defaults,
 					cwd: ctx.cwd,
 					signal,
-					onProgress: ({ output, usage }) => {
-						results[index] = { ...results[index], status: "running", output, usage };
+					onProgress: ({ output, usage, step }) => {
+						results[index] = { ...results[index], status: "running", output, usage, step, startedAt };
 						emitProgress();
 					},
 				});
-				results[index] = result;
+				results[index] = { ...result, startedAt, finishedAt: Date.now() };
 				emitProgress();
 			});
 
@@ -298,80 +518,154 @@ export default function (pi: ExtensionAPI) {
 
 		renderCall(args, theme) {
 			if (args.tasks && args.tasks.length > 0) {
-				const shown = args.tasks.slice(0, 5);
-				let text =
-					theme.fg("toolTitle", theme.bold("subagent ")) +
-					theme.fg("accent", `${args.tasks.length} 个并行任务`);
-				shown.forEach((item, index) => {
-					const last = index === shown.length - 1 && shown.length === args.tasks!.length;
-					text += `\n  ${theme.fg("muted", last ? "└" : "├")} ${theme.fg("accent", item.agent)}${theme.fg("dim", ` ${preview(item.task, 40)}`)}`;
-				});
-				if (shown.length < args.tasks.length) {
-					text += `\n  ${theme.fg("muted", `└ 另有 ${args.tasks.length - shown.length} 个`)}`;
-				}
-				return new Text(text, 0, 0);
+				const label = parallelLabel(args.tasks.map((item) => item.agent));
+				return new AgentHeader((width) => headerText(label, undefined, width, theme));
 			}
-
-			let text = theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", args.agent ?? "…");
-			if (args.task) text += `\n  ${theme.fg("muted", "└")} ${theme.fg("dim", preview(args.task, 60))}`;
-			return new Text(text, 0, 0);
+			return new AgentHeader((width) => headerText(args.agent ?? "…", args.task, width, theme));
 		},
 
-		renderResult(result, { expanded }, theme) {
+		renderResult(result, { expanded, isPartial }, theme, context) {
 			const details = result.details as SubagentDetails | undefined;
 			const fallback = result.content[0];
 			const plain = fallback?.type === "text" ? fallback.text : "(无输出)";
 			if (!details || details.results.length === 0) return new Text(plain, 0, 0);
 
-			if (details.mode === "single") {
-				const task = details.results[0];
-				const mark = statusMark(task, theme);
-				const usage = formatUsage(task.usage);
+			const clock = context as unknown as ClockContext;
+			// 所有分支都要经过这里：完成态走汇总分支，不经过 taskTimer，定时器只能在这里停。
+			ensureClock(clock, isPartial);
+			// 一次渲染只取一次时间：同一帧里各行的旋转图标保持一致。
+			const now = Date.now();
+			const results = details.results;
+			// 全部任务都有结论才收成一行；否则逐条显示谁在跑、谁在排队。
+			const settled = results.every((task) => task.status !== "running" && task.status !== "pending");
+			const mixedAgents = new Set(results.map((task) => task.agent)).size > 1;
 
-				if (expanded) {
-					const container = new Container();
-					container.addChild(
-						new Text(
-							[mark, theme.fg("accent", task.agent), theme.fg("dim", usage)].filter(Boolean).join(" "),
-							0,
-							0,
-						),
-					);
-					container.addChild(new Markdown(bodyText(task), 0, 0, getMarkdownTheme()));
-					return container;
+			if (!expanded) {
+				if (details.mode === "single") {
+					const task = results[0];
+					const parts = taskParts(results, clock, isPartial, theme)[0];
+					return new AgentLine(rowMark(firstGutter(theme), task.status, theme, now), parts);
+				}
+				if (settled) {
+					return new AgentLine(rowMark(firstGutter(theme), summaryStatus(results), theme, now), summaryParts(results, clock, theme));
 				}
 
-				const body = isFailed(task) ? (task.error ?? bodyText(task)) : task.output;
-				const lines = body.split("\n").slice(0, 3).join("\n");
-				return new Text(
-					`${mark} ${theme.fg("toolOutput", lines)}${usage ? ` ${theme.fg("dim", usage)}` : ""}`,
-					0,
-					0,
-				);
-			}
-
-			if (expanded) {
 				const container = new Container();
-				for (const task of details.results) {
-					container.addChild(
-						new Text(
-							`${statusMark(task, theme)} ${theme.fg("accent", task.agent)} ${theme.fg("dim", formatUsage(task.usage))}`,
-							0,
-							0,
-						),
-					);
-					container.addChild(new Markdown(bodyText(task), 0, 0, getMarkdownTheme()));
-				}
+				results.forEach((task, index) => {
+					const gutter = index === 0 ? firstGutter(theme) : nextGutter();
+					const parts = taskParts([task], clock, isPartial, theme, { withTask: true, withAgent: mixedAgents })[0];
+					container.addChild(new AgentLine(rowMark(gutter, task.status, theme, now), parts));
+				});
 				return container;
 			}
 
-			const lines = details.results.map((task) => {
-				const body = isFailed(task) ? (task.error ?? "(失败)") : preview(task.output, 100);
-				const usage = formatUsage(task.usage);
-				// 用量跟随它自己的那一行：收起态也看得到每个子代理花了多少 token。
-				return `${statusMark(task, theme)} ${theme.fg("accent", task.agent)} ${theme.fg("toolOutput", body)}${usage ? ` ${theme.fg("dim", usage)}` : ""}`;
-			});
-			return new Text(lines.join("\n"), 0, 0);
+			const container = new Container();
+			if (details.mode === "single") {
+				const task = results[0];
+				container.addChild(
+					new AgentLine(rowMark(firstGutter(theme), task.status, theme, now), taskParts([task], clock, isPartial, theme)[0]),
+				);
+				container.addChild(new Markdown(bodyText(task), 2, 0, getMarkdownTheme()));
+				return container;
+			}
+
+			container.addChild(
+				new AgentLine(rowMark(firstGutter(theme), summaryStatus(results), theme, now), summaryParts(results, clock, theme)),
+			);
+			for (const task of results) {
+				container.addChild(new Text("", 0, 0));
+				const parts = taskParts([task], clock, isPartial, theme, { withTask: true, withAgent: true })[0];
+				container.addChild(new AgentLine(rowMark(nextGutter(), task.status, theme, now), parts));
+				container.addChild(new Markdown(bodyText(task), 2, 0, getMarkdownTheme()));
+			}
+			return container;
 		},
 	});
+}
+
+/** 状态行前缀：缩进 + 状态图标。同一次渲染共用一个 `now`，各行帧一致。 */
+function rowMark(gutter: string, status: TaskStatus, theme: RenderTheme, now: number): string {
+	return gutter + statusMark(status, theme, now);
+}
+
+/** 汇总行的状态：有失败就是失败；没有失败时，有中止就是中止。 */
+function summaryStatus(results: TaskResult[]): TaskStatus {
+	if (results.some((task) => task.status === "failed")) return "failed";
+	if (results.some((task) => task.status === "aborted")) return "aborted";
+	return "completed";
+}
+
+/** 第一条状态行的前缀：`⎿` 加一列空格。 */
+function firstGutter(theme: RenderTheme): string {
+	return `${theme.fg("muted", "⎿")} `;
+}
+
+/** `⎿` 加一列空格的宽度，后续状态行要按它缩进。 */
+const GUTTER_WIDTH = 2;
+
+/** 后续状态行的前缀：与 `⎿ ` 同宽的空格，保证列表左缘对齐。 */
+function nextGutter(): string {
+	return " ".repeat(GUTTER_WIDTH);
+}
+
+/**
+ * 单条任务的状态段。
+ *
+ * 失败时只留原因：那一刻关心的是为什么没跑成，不是花了多少 token。
+ */
+function taskParts(
+	tasks: TaskResult[],
+	clock: ClockContext,
+	isPartial: boolean,
+	theme: RenderTheme,
+	options: { withTask?: boolean; withAgent?: boolean } = {},
+): Part[][] {
+	return tasks.map((task) => {
+		const parts: Part[] = [];
+		const timer = taskTimer(task, clock, isPartial);
+
+		const add = (text: string, priority: number, shrink?: (cols: number) => string) => {
+			parts.push({ text, priority, sep: parts.length === 0 ? "" : " · ", shrink });
+		};
+
+		if (isFailed(task)) {
+			if (timer) add(theme.fg("dim", timer), 0);
+			add(theme.fg("error", preview(task.error?.trim() || "failed", 40)), 0);
+			return parts;
+		}
+
+		// 并行模式下 header 只有计数，任务摘要回到各自的行里；单任务时 header 已经带了。
+		// 摘要不参与丢弃，但可以缩：窄窗口下砍摘要，才不会连用时一起砍掉。
+		if (options.withTask) {
+			const label = options.withAgent ? `${theme.fg("accent", task.agent)} · ` : "";
+			const labelWidth = visibleWidth(label);
+			add(`${label}${theme.fg("toolOutput", preview(task.task, 28))}`, 0, (cols) => {
+				const budget = cols - labelWidth;
+				// 连 agent 名都放不下时先丢名字：header 的计数已经写了谁在跑。
+				if (budget < 4) return theme.fg("toolOutput", preview(task.task, cols));
+				return `${label}${theme.fg("toolOutput", preview(task.task, budget))}`;
+			});
+		}
+
+		if (timer) add(theme.fg("dim", timer), 0);
+
+		const usage = formatUsage(task.usage);
+		if (usage) add(theme.fg("dim", usage), 1);
+
+		if (isPartial && task.step) add(theme.fg("dim", task.step), 3);
+		return parts;
+	});
+}
+
+/** 并行任务全部结束时的一行汇总：`✓ 3/3 · 43s · ↑62k ↓6.1k`。 */
+function summaryParts(results: TaskResult[], clock: ClockContext, theme: RenderTheme): Part[] {
+	const failed = results.some(isFailed);
+	const done = results.filter((task) => !isFailed(task)).length;
+	const parts: Part[] = [{ text: theme.fg(failed ? "error" : "accent", `${done}/${results.length}`), priority: 0, sep: "" }];
+	if (clock.durationMs !== undefined) {
+		parts.push({ text: theme.fg("dim", formatDuration(clock.durationMs)), priority: 0, sep: " · " });
+	}
+	const usage = formatUsage(totalUsage(results));
+	if (usage) parts.push({ text: theme.fg("dim", usage), priority: 1, sep: " · " });
+	return parts;
 }

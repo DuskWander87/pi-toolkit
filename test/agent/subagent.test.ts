@@ -8,9 +8,10 @@ import assert from "node:assert";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { ToolCall } from "@earendil-works/pi-ai";
 import { initTheme, getPackageDir } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
-import installSubagent, { bodyText, parallelSummary } from "../../extensions/agent/subagent/index.ts";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import installSubagent, { bodyText, parallelSummary, spinGlyph } from "../../extensions/agent/subagent/index.ts";
 import {
 	type AgentConfig,
 	discoverAgents,
@@ -29,9 +30,11 @@ import {
 	concludesWithText,
 	emptyUsage,
 	finalText,
+	formatStep,
 	mapWithConcurrencyLimit,
 	parseMessageEvent,
 	piInvocation,
+	preview,
 	runAgent,
 	spawnCommandInvocation,
 	stopFailure,
@@ -652,6 +655,48 @@ check("runAgent：正常退出时取最后一段文本，用量累加", async ()
 	}
 });
 
+check("runAgent：把工具调用记进 step，且不被后续消息清空", async () => {
+	const fake = fakePi(
+		echoLines([
+			JSON.stringify({
+				type: "message_end",
+				message: {
+					role: "assistant",
+					content: [{ type: "toolCall", name: "grep", arguments: { pattern: "pricing", path: "src" } }],
+					usage: { input: 3, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 }, totalTokens: 16 },
+				},
+			}),
+			JSON.stringify({
+				type: "message_end",
+				message: {
+					role: "toolResult",
+					toolCallId: "call-1",
+					toolName: "grep",
+					content: [{ type: "text", text: "命中 3 处" }],
+				},
+			}),
+			assistantMessage("结论", 40),
+		]),
+	);
+	const steps: Array<string | undefined> = [];
+	try {
+		const result = await runAgent({
+			agent: agent(),
+			task: "调研",
+			defaults: {},
+			cwd: process.cwd(),
+			spawnCommand: fake.command,
+			onProgress: ({ step }) => steps.push(step),
+		});
+		assert.equal(result.step, 'grep "pricing"');
+		assert.ok(steps.includes('grep "pricing"'), JSON.stringify(steps));
+		// 工具结果与纯文本轮不带新调用，不能把上一次的步骤抹掉。
+		assert.equal(steps[steps.length - 1], 'grep "pricing"', JSON.stringify(steps));
+	} finally {
+		fake.cleanup();
+	}
+});
+
 check("runAgent：退出码 0 但末条消息 stopReason=error 算失败", async () => {
 	const fake = fakePi(
 		echoLines([
@@ -851,7 +896,12 @@ interface RenderedTool {
 	promptGuidelines?: string[];
 	prepareLoadout?(loadout: { declared: { name: string }[] }): { descriptions?: Record<string, string> } | undefined;
 	renderCall(args: unknown, theme: unknown): { render(width: number): string[] };
-	renderResult(result: unknown, options: { expanded: boolean }, theme: unknown): { render(width: number): string[] };
+	renderResult(
+		result: unknown,
+		options: { expanded: boolean; isPartial?: boolean },
+		theme: unknown,
+		context?: unknown,
+	): { render(width: number): string[] };
 	execute(
 		toolCallId: string,
 		params: Record<string, unknown>,
@@ -896,6 +946,11 @@ function render(component: { render(width: number): string[] }): string {
 		.join("\n");
 }
 
+/** 折叠连续空格：断言验证内容与顺序，不锁死图标对齐补的空白。 */
+function normalizeSpaces(text: string): string {
+	return text.replace(/[ \t]+/g, " ").trim();
+}
+
 function taskResult(overrides: Partial<TaskResult> = {}): TaskResult {
 	return {
 		agent: "scout",
@@ -910,112 +965,526 @@ function taskResult(overrides: Partial<TaskResult> = {}): TaskResult {
 
 const subagentTool = captureTool();
 
-check("renderCall：单任务显示 agent 名与任务预览", () => {
+/** 渲染 context 的替身：renderResult 只读 state / executionStarted / expanded / invalidate / durationMs。 */
+function renderContext(overrides: { durationMs?: number; executionStarted?: boolean; expanded?: boolean } = {}) {
+	return {
+		state: {} as Record<string, unknown>,
+		executionStarted: overrides.executionStarted ?? true,
+		expanded: overrides.expanded ?? false,
+		invalidate: () => {},
+		durationMs: overrides.durationMs,
+	};
+}
+
+function toolCall(name: string, args: ToolCall["arguments"]): ToolCall {
+	return { type: "toolCall", id: "call-1", name, arguments: args };
+}
+
+check("renderCall：单任务一行 Agent(agent: task)", () => {
 	const text = render(subagentTool.renderCall({ agent: "scout", task: "调研扩展加载顺序" }, renderTheme));
-	assert.ok(text.includes("subagent"), text);
-	assert.ok(text.includes("scout"), text);
-	assert.ok(text.includes("调研扩展加载顺序"), text);
+	assert.equal(text, "Agent(scout: 调研扩展加载顺序)");
 });
 
-check("renderCall：并行模式逐条列出任务", () => {
+check("renderCall：同质并行写 agent × N", () => {
 	const text = render(
 		subagentTool.renderCall(
 			{
 				tasks: [
 					{ agent: "scout", task: "查渲染补丁" },
-					{ agent: "planner", task: "出实现方案" },
+					{ agent: "scout", task: "出实现方案" },
 				],
 			},
 			renderTheme,
 		),
 	);
-	assert.ok(text.includes("2 个并行任务"), text);
-	assert.ok(text.includes("scout"), text);
-	assert.ok(text.includes("planner"), text);
-	assert.ok(text.includes("└"), text);
+	assert.equal(text, "Agent(scout × 2)");
 });
 
-check("renderResult：收起时只留状态与输出开头", () => {
+check("renderCall：混用 agent 时逐个计数", () => {
 	const text = render(
-		subagentTool.renderResult({ details: { mode: "single", results: [taskResult()] }, content: [] }, { expanded: false }, renderTheme),
+		subagentTool.renderCall(
+			{
+				tasks: [
+					{ agent: "scout", task: "a" },
+					{ agent: "planner", task: "b" },
+					{ agent: "scout", task: "c" },
+				],
+			},
+			renderTheme,
+		),
 	);
-	assert.ok(text.includes("✓"), text);
-	assert.ok(text.includes("三个渲染扩展"), text);
+	assert.equal(text, "Agent(scout × 2 · planner × 1)");
 });
 
-check("renderResult：失败时显示错误原因", () => {
+check("renderCall：agent 种类超过两种时只留总数", () => {
+	const text = render(
+		subagentTool.renderCall(
+			{
+				tasks: [
+					{ agent: "a", task: "1" },
+					{ agent: "b", task: "2" },
+					{ agent: "c", task: "3" },
+				],
+			},
+			renderTheme,
+		),
+	);
+	assert.equal(text, "Agent(3)");
+});
+
+check("renderCall：任务摘要按列宽截断，括号始终闭合", () => {
+	const long = "调研扩展加载顺序与渲染补丁的作用域，以及它们之间是否存在顺序依赖";
+	const wide = render(subagentTool.renderCall({ agent: "scout", task: long }, renderTheme));
+	const narrow = stripTerminalSequences(
+		subagentTool.renderCall({ agent: "scout", task: long }, renderTheme).render(30)[0]!,
+	);
+	assert.ok(wide.includes(long), wide);
+	assert.ok(!narrow.includes(long), narrow);
+	assert.ok(narrow.endsWith(")"), narrow);
+});
+
+check("renderCall：任何列宽下都不超过可用宽度", () => {
+	// agent 名与并行计数都不受任务摘要那套缩略约束，窄窗口下最容易先撑破。
+	const cases = [
+		{ agent: "general-purpose", task: "调研扩展加载顺序" },
+		{ tasks: Array.from({ length: 3 }, () => ({ agent: "general-purpose", task: "调研" })) },
+		{ agent: "scout", task: "调研扩展加载顺序" },
+	];
+	for (const args of cases) {
+		const component = subagentTool.renderCall(args, renderTheme);
+		for (let width = 1; width <= 40; width++) {
+			const line = component.render(width)[0]!;
+			assert.ok(
+				visibleWidth(line) <= width,
+				`宽度 ${width} 下渲染出 ${visibleWidth(line)} 列：${stripTerminalSequences(line)}`,
+			);
+		}
+	}
+});
+
+check("renderResult：单任务运行中只有状态行", () => {
 	const text = render(
 		subagentTool.renderResult(
 			{
 				details: {
 					mode: "single",
-					results: [taskResult({ status: "failed", output: "", error: "子进程退出码 1" })],
+					results: [
+						taskResult({
+							status: "running",
+							output: "",
+							startedAt: Date.now() - 12_000,
+							step: 'grep "pricing"',
+							usage: { input: 14_000, output: 579, contextTokens: 16_000 },
+						}),
+					],
+				},
+				content: [],
+			},
+			{ expanded: false, isPartial: true },
+			renderTheme,
+			renderContext(),
+		),
+	);
+	assert.match(text, /^⎿ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] /);
+	assert.ok(text.includes("12s"), text);
+	assert.ok(text.includes("↑14k ↓579"), text);
+	assert.ok(text.includes('grep "pricing"'), text);
+	assert.ok(!text.includes("三个渲染扩展"), "收起态不回显正文");
+});
+
+check("renderResult：单任务完成后收成一行", () => {
+	const text = render(
+		subagentTool.renderResult(
+			{
+				details: {
+					mode: "single",
+					results: [
+						taskResult({
+							startedAt: 1_000,
+							finishedAt: 44_000,
+							usage: { input: 14_000, output: 3_200, contextTokens: 0 },
+						}),
+					],
 				},
 				content: [],
 			},
 			{ expanded: false },
 			renderTheme,
+			renderContext({ durationMs: 43_000 }),
 		),
 	);
-	assert.ok(text.includes("✗"), text);
-	assert.ok(text.includes("子进程退出码 1"), text);
+	assert.equal(normalizeSpaces(text), "⎿ ✓ 43s · ↑14k ↓3.2k");
 });
 
-check("renderResult：展开时保留完整输出", () => {
+check("renderResult：失败时只留原因", () => {
+	const text = render(
+		subagentTool.renderResult(
+			{
+				details: {
+					mode: "single",
+					results: [
+						taskResult({ status: "failed", output: "", error: "exit 1: boom", startedAt: 1_000, finishedAt: 13_000 }),
+					],
+				},
+				content: [],
+			},
+			{ expanded: false },
+			renderTheme,
+			renderContext(),
+		),
+	);
+	assert.equal(normalizeSpaces(text), "⎿ ✗ 12s · exit 1: boom");
+});
+
+check("renderResult：展开时显示完整正文", () => {
 	const text = render(
 		subagentTool.renderResult(
 			{ details: { mode: "single", results: [taskResult()] }, content: [] },
 			{ expanded: true },
 			renderTheme,
+			renderContext(),
 		),
 	);
-	assert.ok(text.includes("scout"), text);
+	assert.ok(normalizeSpaces(text).startsWith("⎿ ✓"), text);
 	assert.ok(text.includes("三个渲染扩展都在模块加载时打补丁。"), text);
 });
 
-check("renderResult：并行模式每个 agent 一行", () => {
+check("renderResult：并行运行中每个任务一行，按原顺序", () => {
 	const text = render(
 		subagentTool.renderResult(
 			{
 				details: {
 					mode: "parallel",
 					results: [
-						taskResult({ agent: "scout", output: "第一条结论" }),
-						taskResult({ agent: "planner", output: "第二条结论" }),
+						taskResult({
+							agent: "scout",
+							task: "调研海外定价",
+							status: "running",
+							startedAt: Date.now(),
+							usage: { input: 14_000, output: 579, contextTokens: 0 },
+						}),
+						taskResult({ agent: "planner", task: "查国内定价", status: "pending", usage: emptyUsage() }),
 					],
 				},
 				content: [],
 			},
-			{ expanded: false },
+			{ expanded: false, isPartial: true },
 			renderTheme,
-		),
-	);
-	assert.ok(text.includes("scout"), text);
-	assert.ok(text.includes("planner"), text);
-	assert.ok(text.includes("第一条结论"), text);
-	assert.ok(text.includes("第二条结论"), text);
-});
-
-check("renderResult：并行收起时每个 agent 的 token 用量跟着自己那行", () => {
-	const text = render(
-		subagentTool.renderResult(
-			{
-				details: {
-					mode: "parallel",
-					results: [
-						taskResult({ agent: "scout", usage: { ...emptyUsage(), input: 1200, output: 300 } }),
-						taskResult({ agent: "planner", usage: { ...emptyUsage(), input: 800, output: 100 } }),
-					],
-				},
-				content: [],
-			},
-			{ expanded: false },
-			renderTheme,
+			renderContext(),
 		),
 	);
 	const lines = text.split("\n");
-	assert.ok(lines[0]!.includes("↑1.2k") && lines[0]!.includes("↓300"), text);
-	assert.ok(lines[1]!.includes("↑800") && lines[1]!.includes("↓100"), text);
+	assert.equal(lines.length, 2, text);
+	assert.match(lines[0]!, /^⎿ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] /);
+	assert.ok(lines[0]!.includes("调研海外定价"), text);
+	// 排队中的任务没有用时与用量，只剩图标和任务摘要。
+	assert.ok(lines[1]!.startsWith("  ∙") && lines[1]!.includes("查国内定价"), text);
+});
+
+check("renderResult：并行状态行正文左缘对齐", () => {
+	const text = render(
+		subagentTool.renderResult(
+			{
+				details: {
+					mode: "parallel",
+					results: [
+						taskResult({ agent: "scout", task: "调研海外定价", status: "completed", startedAt: 0, finishedAt: 5_000 }),
+						taskResult({ agent: "scout", task: "查国内定价", status: "running", startedAt: Date.now() }),
+					],
+				},
+				content: [],
+			},
+			{ expanded: false, isPartial: true },
+			renderTheme,
+			renderContext(),
+		),
+	);
+	const [first, second] = text.split("\n");
+	const start = (line: string) => line.indexOf("调研") >= 0 ? line.indexOf("调研") : line.indexOf("查国内");
+	assert.equal(visibleWidth(first!.slice(0, start(first!))), visibleWidth(second!.slice(0, start(second!))), text);
+});
+
+check("renderResult：完成后停掉行内时钟", () => {
+	const context = renderContext() as { state: Record<string, unknown> } & Record<string, unknown>;
+	subagentTool
+		.renderResult(
+			{ details: { mode: "parallel", results: [taskResult({ status: "running", startedAt: Date.now() })] }, content: [] },
+			{ expanded: false, isPartial: true },
+			renderTheme,
+			context,
+		)
+		.render(80);
+	assert.ok(context.state.interval !== undefined, "运行中应当起一个定时器");
+	subagentTool
+		.renderResult(
+			{ details: { mode: "parallel", results: [taskResult({ startedAt: 0, finishedAt: 5_000 })] }, content: [] },
+			{ expanded: false },
+			renderTheme,
+			context,
+		)
+		.render(80);
+	assert.equal(context.state.interval, undefined, "完成后要清掉定时器");
+});
+
+check("renderResult：展开运行中不把定时器清掉", () => {
+	const context = renderContext({ expanded: true }) as { state: Record<string, unknown> };
+	subagentTool
+		.renderResult(
+			{ details: { mode: "parallel", results: [taskResult({ status: "running", startedAt: Date.now() - 3_000 })] }, content: [] },
+			{ expanded: true, isPartial: true },
+			renderTheme,
+			context,
+		)
+		.render(80);
+	// 展开态也会经过 taskTimer：它必须拿到同一个 isPartial，否则刚起的帧定时器会被立即清掉。
+	assert.ok(context.state.interval !== undefined, "展开态运行中 spinner 要能自己刷新");
+});
+
+check("renderResult：并行 agent 混用时每行带自己的名字", () => {
+	const text = render(
+		subagentTool.renderResult(
+			{
+				details: {
+					mode: "parallel",
+					results: [
+						taskResult({ agent: "scout", task: "调研海外定价", status: "running", startedAt: Date.now() }),
+						taskResult({ agent: "planner", task: "查国内定价", status: "running", startedAt: Date.now() }),
+					],
+				},
+				content: [],
+			},
+			{ expanded: false, isPartial: true },
+			renderTheme,
+			renderContext(),
+		),
+	);
+	assert.ok(text.includes("scout · 调研海外定价"), text);
+	assert.ok(text.includes("planner · 查国内定价"), text);
+});
+
+check("renderResult：并行全部完成后收成一行汇总", () => {
+	const text = render(
+		subagentTool.renderResult(
+			{
+				details: {
+					mode: "parallel",
+					results: [
+						taskResult({ startedAt: 0, finishedAt: 5_000, usage: { input: 20_000, output: 2_000, contextTokens: 0 } }),
+						taskResult({ startedAt: 0, finishedAt: 6_000, usage: { input: 22_000, output: 2_200, contextTokens: 0 } }),
+						taskResult({ startedAt: 0, finishedAt: 7_000, usage: { input: 20_000, output: 2_000, contextTokens: 0 } }),
+					],
+				},
+				content: [],
+			},
+			{ expanded: false },
+			renderTheme,
+			renderContext({ durationMs: 43_000 }),
+		),
+	);
+	assert.equal(normalizeSpaces(text), "⎿ ✓ 3/3 · 43s · ↑62k ↓6.2k");
+});
+
+check("renderResult：部分失败时汇总行带失败标记", () => {
+	const text = render(
+		subagentTool.renderResult(
+			{
+				details: {
+					mode: "parallel",
+					results: [
+						taskResult({ startedAt: 0, finishedAt: 5_000 }),
+						taskResult({ startedAt: 0, finishedAt: 6_000 }),
+						taskResult({ status: "failed", output: "", error: "exit 1", startedAt: 0, finishedAt: 7_000 }),
+					],
+				},
+				content: [],
+			},
+			{ expanded: false },
+			renderTheme,
+			renderContext({ durationMs: 43_000 }),
+		),
+	);
+	assert.ok(normalizeSpaces(text).startsWith("⎿ ✗ 2/3"), text);
+	assert.ok(text.includes("43s"), text);
+});
+
+check("renderResult：全部中止时汇总行显示 ⏹", () => {
+	const text = render(
+		subagentTool.renderResult(
+			{
+				details: {
+					mode: "parallel",
+					results: [
+						taskResult({ status: "aborted", output: "", error: "Operation aborted", startedAt: 0, finishedAt: 5_000 }),
+						taskResult({ status: "aborted", output: "", error: "Operation aborted", startedAt: 0, finishedAt: 6_000 }),
+					],
+				},
+				content: [],
+			},
+			{ expanded: false },
+			renderTheme,
+			renderContext({ durationMs: 43_000 }),
+		),
+	);
+	assert.ok(normalizeSpaces(text).startsWith("⎿ ⏹ 0/2"), text);
+});
+
+check("renderResult：展开态按秒重绘，收起态按帧", () => {
+	const renderRunning = (context: unknown, expanded: boolean) =>
+		subagentTool
+			.renderResult(
+				{ details: { mode: "parallel", results: [taskResult({ status: "running", startedAt: Date.now() })] }, content: [] },
+				{ expanded, isPartial: true },
+				renderTheme,
+				context,
+			)
+			.render(80);
+	const collapsed = renderContext() as { state: Record<string, unknown> };
+	renderRunning(collapsed, false);
+	assert.equal(collapsed.state.intervalMs, 120, "收起态逐帧跑 spinner");
+	const expanded = renderContext({ expanded: true }) as { state: Record<string, unknown>; expanded: boolean };
+	renderRunning(expanded, true);
+	assert.equal(expanded.state.intervalMs, 1000, "展开态每次重绘都要重排正文，按秒就够");
+	// 切回收起态：同一个 state 上要把旧的 1s 定时器换成 120ms。
+	renderRunning({ ...expanded, expanded: false }, false);
+	assert.equal(expanded.state.intervalMs, 120, "切换视图时要重建定时器");
+});
+
+check("renderResult：并行展开时每个任务一块", () => {
+	const text = render(
+		subagentTool.renderResult(
+			{
+				details: {
+					mode: "parallel",
+					results: [
+						taskResult({ agent: "scout", task: "第一条", output: "第一条结论" }),
+						taskResult({ agent: "planner", task: "第二条", output: "第二条结论" }),
+					],
+				},
+				content: [],
+			},
+			{ expanded: true },
+			renderTheme,
+			renderContext(),
+		),
+	);
+	assert.ok(normalizeSpaces(text).startsWith("⎿ ✓ 2/2"), text);
+	assert.ok(text.includes("scout · 第一条"), text);
+	assert.ok(text.includes("第一条结论"), text);
+	assert.ok(text.includes("planner · 第二条"), text);
+	assert.ok(text.includes("第二条结论"), text);
+});
+
+check("renderResult：宽度不够时先丢步骤，用时始终保留", () => {
+	const component = subagentTool.renderResult(
+		{
+			details: {
+				mode: "single",
+				results: [
+					taskResult({
+						status: "running",
+						startedAt: Date.now() - 12_000,
+						step: 'grep "pricing"',
+						usage: { input: 14_000, output: 579, contextTokens: 0 },
+					}),
+				],
+			},
+			content: [],
+		},
+		{ expanded: false, isPartial: true },
+		renderTheme,
+		renderContext(),
+	);
+	const wide = stripTerminalSequences(component.render(120)[0]!);
+	const narrow = stripTerminalSequences(component.render(20)[0]!);
+	assert.ok(wide.includes('grep "pricing"'), wide);
+	assert.ok(!narrow.includes("grep"), narrow);
+	assert.ok(narrow.includes("12s"), narrow);
+});
+
+check("renderResult：并行行窄到放不下时先缩摘要，用时保留", () => {
+	const component = subagentTool.renderResult(
+		{
+			details: {
+				mode: "parallel",
+				results: [
+					taskResult({
+						task: "调研海外主流图像生成 API 的定价",
+						status: "running",
+						startedAt: Date.now() - 12_000,
+						usage: { input: 14_000, output: 579, contextTokens: 0 },
+					}),
+				],
+			},
+			content: [],
+		},
+		{ expanded: false, isPartial: true },
+		renderTheme,
+		renderContext(),
+	);
+	const narrow = stripTerminalSequences(component.render(24)[0]!);
+	assert.ok(narrow.includes("12s"), `窄窗口下用时不能丢：${narrow}`);
+	assert.ok(narrow.includes("调研"), narrow);
+	assert.ok(visibleWidth(narrow) <= 24, `${visibleWidth(narrow)} 列超出 24：${narrow}`);
+});
+
+check("renderResult：硬截断也用省略号，不出现三连点", () => {
+	const component = subagentTool.renderResult(
+		{
+			details: {
+				mode: "single",
+				results: [
+					taskResult({
+						status: "running",
+						startedAt: Date.now() - 12_000,
+						usage: { input: 14_000, output: 579, contextTokens: 0 },
+					}),
+				],
+			},
+			content: [],
+		},
+		{ expanded: false, isPartial: true },
+		renderTheme,
+		renderContext(),
+	);
+	const line = stripTerminalSequences(component.render(6)[0]!);
+	assert.ok(line.endsWith("…"), line);
+	assert.ok(!line.includes("..."), `截断处应当是单个省略号：${line}`);
+});
+
+check("spinGlyph：帧号由时间算，120ms 一帧", () => {
+	assert.equal(spinGlyph(0), "⠋");
+	assert.equal(spinGlyph(120), "⠙");
+	assert.equal(spinGlyph(119), "⠋");
+	assert.equal(spinGlyph(120 * 10), "⠋");
+	// 相邻两帧必须同宽，否则整行会横向抖动。
+	const widths = new Set(Array.from({ length: 10 }, (_, i) => visibleWidth(spinGlyph(i * 120))));
+	assert.deepEqual([...widths], [1]);
+});
+
+check("formatStep：取最像「这一步在做什么」的参数", () => {
+	assert.equal(formatStep(toolCall("bash", { command: "npm test" })), 'bash "npm test"');
+	assert.equal(formatStep(toolCall("grep", { pattern: "pricing", path: "src" })), 'grep "pricing"');
+	assert.equal(formatStep(toolCall("read", { path: "src/index.ts" })), 'read "src/index.ts"');
+	assert.equal(formatStep(toolCall("noop", { limit: 10 })), "noop");
+});
+
+check("formatStep：中文参数按列宽截断", () => {
+	const step = formatStep(toolCall("grep", { pattern: "一二三四五六七八九十一二三四五六七八九十" }));
+	assert.ok(!step.includes("一二三四五六七八九十一二三四五六七八九十"), step);
+	assert.ok(step.endsWith('"'), step);
+});
+
+check("preview：按字素簇截断，不拆开 emoji 与 ZWJ", () => {
+	// 家庭 emoji 是 7 个 code point 组成的一个簇：逐字符累加会把它拆开或算成两倍宽。
+	assert.equal(preview("👨‍👩‍👧‍👦 家庭 emoji 测试", 3), "👨‍👩‍👧‍👦…");
+	// 国旗由两个 regional indicator 组成一个簇，不能被拆成单字母加省略号。
+	const flag = preview("🇨🇳 国旗开头的中文任务描述", 4);
+	assert.ok(flag.startsWith("🇨🇳"), flag);
+	assert.ok(visibleWidth(flag) <= 4, flag);
+	// 宽度按整簇算：10 列预算应当接近用满，而不是只排 4 列。
+	const wide = preview("👨‍👩‍👧‍👦 家庭 emoji 测试", 10);
+	assert.ok(visibleWidth(wide) >= 8 && visibleWidth(wide) <= 10, wide);
+	assert.ok(!wide.includes("\u001b"), "预览必须是纯文本");
 });
 
 check("工具描述：带上 agent 清单，模型才知道什么时候派谁", () => {

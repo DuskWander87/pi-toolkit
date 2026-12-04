@@ -9,8 +9,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import type { Message } from "@earendil-works/pi-ai";
+import type { Message, ToolCall } from "@earendil-works/pi-ai";
 import { getPackageDir } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentConfig } from "./agents.ts";
 
 /**
@@ -32,6 +33,8 @@ export const INHERIT_EXTRA_TOOLS = "grep,find,ls";
 export interface Progress {
 	output: string;
 	usage: Usage;
+	/** 子代理最近一次工具调用的一行摘要，形如 `Grep "pattern"`。 */
+	step?: string;
 }
 
 export interface Usage {
@@ -60,6 +63,52 @@ export interface TaskResult {
 	output: string;
 	error?: string;
 	usage: Usage;
+	/** 进入执行的时间戳，由调用方填；排队中的任务和更早存下的 transcript 没有。 */
+	startedAt?: number;
+	/** 结束时间戳，与 startedAt 一起落进 details，回放时按两者算用时。 */
+	finishedAt?: number;
+	/** 最近一次工具调用的一行摘要。 */
+	step?: string;
+}
+
+/**
+ * 单行预览：折叠换行，超长按显示列截断。
+ *
+ * 按列而不是按字符：中文一个字占两列，同样按字符数截，中文占的列数是英文的两倍。
+ * 切断交给 `truncateToWidth`：它按字素簇走，emoji、ZWJ 序列和国旗这类组合既不会被拆开，
+ * 也不会被逐字符累加成错误宽度。
+ */
+export function preview(text: string, maxCols: number): string {
+	const flat = text.replace(/\s*\r?\n\s*/g, " ").trim();
+	if (visibleWidth(flat) <= maxCols) return flat;
+	// truncateToWidth 收尾会补一个 reset 序列；这里要的是纯文本，留着会把外层颜色提前关掉。
+	return stripTerminalSequences(truncateToWidth(flat, maxCols, "…"));
+}
+
+/** 参数里最像「这一步在做什么」的字段，按这个顺序取第一个非空字符串。 */
+const STEP_ARG_KEYS = ["command", "pattern", "query", "path", "url"];
+
+/** 工具调用的一行摘要：工具名 + 首个有意义的参数值。 */
+export function formatStep(call: ToolCall): string {
+	const args = (call.arguments ?? {}) as Record<string, unknown>;
+	const preferred = STEP_ARG_KEYS.map((key) => args[key]).find(isNonEmptyString);
+	const value = preferred ?? Object.values(args).find(isNonEmptyString);
+	// 引号把参数和工具名分开：`bash npm test` 读起来像「bash npm」加「test」。
+	return value ? `${call.name} "${preview(value, 22)}"` : call.name;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+	return typeof value === "string" && value.trim().length > 0;
+}
+
+/** 助手消息里最后一条工具调用。 */
+function lastToolCall(message: Message): ToolCall | undefined {
+	if (message.role !== "assistant") return undefined;
+	for (let i = message.content.length - 1; i >= 0; i--) {
+		const block = message.content[i];
+		if (block.type === "toolCall") return block;
+	}
+	return undefined;
 }
 
 /**
@@ -333,6 +382,8 @@ export async function runAgent({
 		const stderrDecoder = new StringDecoder("utf8");
 		let stderr = "";
 		let aborted = false;
+		// 步骤跨消息保留：工具结果消息不会带新的调用，不能把它清空。
+		let step: string | undefined;
 
 		const outcome = await new Promise<ProcessOutcome>((resolve) => {
 			const invocation = spawnCommandInvocation(spawnCommand, args);
@@ -364,7 +415,9 @@ export async function runAgent({
 				messages.push(message);
 				result.usage = addUsage(result.usage, message);
 				result.output = finalText(messages);
-				onProgress?.({ output: result.output, usage: result.usage });
+				const call = lastToolCall(message);
+				if (call) step = formatStep(call);
+				onProgress?.({ output: result.output, usage: result.usage, step });
 			};
 
 			try {
@@ -403,6 +456,7 @@ export async function runAgent({
 		});
 
 		result.output = finalText(messages);
+		result.step = step;
 
 		if (aborted) {
 			result.status = "aborted";
