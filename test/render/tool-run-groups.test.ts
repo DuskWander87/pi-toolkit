@@ -1648,6 +1648,43 @@ check("只有一次 subagent 调用时不生成摘要行", () => {
 	assert.equal(mode.chatContainer.children.includes(subagent), true);
 });
 
+/** `pi-web-access` 默认注册的四个工具；上游改名后这里与 `SOLO_TOOLS` 同时失效。 */
+const WEB_ACCESS_TOOLS = ["web_search", "source_check", "fetch_content", "get_search_content"];
+
+check("pi-web-access 的四个工具不并入摘要行，调用行始终可见", () => {
+	for (const name of WEB_ACCESS_TOOLS) {
+		const web = finish(toolRow(name, "w1", { query: "rust async programming" }));
+		const mode = fakeMode([assistantRow({}), web, finishedBash("c1", "ls"), finishedBash("c2", "pwd")]);
+		groupToolRuns(mode);
+		groupSilentTurns(mode);
+
+		const summaries = summariesOf(mode);
+		assert.equal(summaries.length, 1, name);
+		const lines = plain(summaries[0]!.render(WIDTH));
+		// 摘要行只统计普通调用，搜索、核查与抓取在下面逐条显示。
+		assert.equal(lines[1]!.trimStart(), "ran 2 bash commands", name);
+		assert.ok(
+			lines.some((line) => line.includes('query="rust async programming"')),
+			`${name}: ${JSON.stringify(lines)}`,
+		);
+	}
+});
+
+check("只有 pi-web-access 调用时不生成摘要行", () => {
+	for (const name of WEB_ACCESS_TOOLS) {
+		// 连续两条同类调用：单轮聚合同样不收。
+		const first = finish(toolRow(name, "w1", { query: "rust" }));
+		const second = finish(toolRow(name, "w2", { query: "async" }));
+		const mode = fakeMode([assistantRow({}), first, second]);
+		groupToolRuns(mode);
+		groupSilentTurns(mode);
+
+		assert.equal(summariesOf(mode).length, 0, name);
+		assert.ok(mode.chatContainer.children.includes(first), name);
+		assert.ok(mode.chatContainer.children.includes(second), name);
+	}
+});
+
 check("重复折叠复用实例并保留展开状态", () => {
 	const mode = fakeMode([
 		assistantRow({}),
