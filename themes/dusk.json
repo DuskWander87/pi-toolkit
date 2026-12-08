@@ -28,7 +28,7 @@
     "muted": "inactive",
     "dim": "dimText",
     "text": "",
-    "thinkingText": "dimText",
+    "thinkingText": "inactive",
     "selectedBg": "userMessageBackgroundHover",
     "scrollbarThumb": "subtle",
     "userMessageBg": "userMessageBackground",
