@@ -49,6 +49,17 @@ How to pick: an extension that only changes display is rendering; one that chang
 
 Behavior, keybindings, implementation notes, and limits live in each directory's README instead of here. A new category directory needs a `package.json` that lists its entry points under `pi.extensions` and sets `"type": "module"`: Pi discovers extensions one level deep and skips a category directory without that manifest, and without the module type `moduleResolution: NodeNext` parses the directory as CommonJS.
 
+## Themes
+
+`themes/` holds two palettes, discovered with the package; pick one under `/settings` → **Theme**:
+
+| Theme | Palette |
+|---|---|
+| [dusk](themes/dusk.json) | Purple-tinted text, Monokai code blocks |
+| [dusk-one-dark](themes/dusk-one-dark.json) | Atom One Dark palette: purple keywords, blue functions, green strings, orange numbers |
+
+Both sort the grayscale into `text` / `muted` / `dim`, so body text, summaries and secondary notes, and in-progress detail fade in that order. `dusk-one-dark` pins `text` to `#abb2bf` instead of following the terminal foreground, and gives user messages their own `#ffffff`, so what you type stays brighter than the reply.
+
 ## Getting started
 
 ### Install

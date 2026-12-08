@@ -49,6 +49,17 @@ Pi coding agent 的扩展集合，按改动位置分两类：渲染类只改对�
 
 行为、快捷键、实现方式与限制都写在各自目录的 README 里，这里不重复。新分类目录需要在该目录下放 `package.json`，用 `pi.extensions` 列出入口，并写明 `"type": "module"`：Pi 的扩展发现只往下认一层，没有清单的分类目录会被整个跳过；缺 `type` 会让 `moduleResolution: NodeNext` 把该目录当 CommonJS 解析。
 
+## 主题
+
+`themes/` 下有两套配色，随包一起被发现，在 `/settings` → **Theme** 里选择：
+
+| 主题 | 配色 |
+|---|---|
+| [dusk](themes/dusk.json) | 正文紫调，代码块沿用 Monokai |
+| [dusk-one-dark](themes/dusk-one-dark.json) | Atom One Dark 调色板：紫关键字、蓝函数、绿字符串、橙数字 |
+
+两套主题都按 `text` / `muted` / `dim` 三档摆灰阶，正文、摘要与次级说明、执行中的细节依次变淡。`dusk-one-dark` 的 `text` 固定为 `#abb2bf`，不跟随终端前景色，用户消息文字单独用 `#ffffff`，因此用户输入比模型回复更亮一档。
+
 ## 快速开始
 
 ### 安装
