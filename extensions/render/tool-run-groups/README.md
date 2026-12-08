@@ -73,7 +73,7 @@
 | 收起，有思考耗时 | `Thought for 28s, ran 8 bash commands` |
 | 收起，无思考耗时 | `ran 8 bash commands` |
 | 还在执行 | `running 8 bash commands`；装了 `bash-description`、只有这一条调用在跑、模型为它填了描述、且已跑满 1.5 秒时改用描述，如 `running 搜索源码中的 TODO 标记`。有思考耗时则在前面加 `Thought for 3s, `。下一行 `└ bash command="npm test"` |
-| 有失败 | 在末尾追加 ` · 1 failed`，只有这一段标红，摘要正文保持 dim |
+| 有失败 | 在末尾追加 ` · 1 failed`，只有这一段标红，摘要正文用 `muted`（次级文字色），与 Pi 的其它次级文字同一档 |
 
 执行中的调用一并计入摘要：自第一个调用出现起就是一行，并行调用中先结束的一条不另起一行，也不提前转为完成时。
 
@@ -125,7 +125,7 @@ pi remove ./pi-toolkit/extensions/render/tool-run-groups    # 卸载
 - `InteractiveMode` 私有成员：`handleEvent`、`renderSessionItems`、`updateThinkingBlockVisibility`、`setHiddenThinkingLabel`、`chatContainer`、`toolOutputExpanded` 都不是公开 API。内部方法缺失时安装失败，并在 `session_start` 时提示
 - 静默轮次判定依赖助手组件内部字段：`markdownSlots` 与 `lastMessage.stopReason`；结构变化时退化为不合并，不会误将内容隐藏
 - `isStreaming` 只用于流式保护：折叠件不为仍在流式的那条消息清空标签，也不改写它的思考开关。字段缺失时行为退回到改动前——静默判定不变，流式消息的思考开关仍会被改写
-- 子行取自工具行自身的渲染结果，因此自定义渲染器（`minimal-tools`、`subagent`）的调用行样式随之变化，底色与正文统一按摘要行的 dim 重新着色，行首圆点保持绿色（与展开后的工具圆点同色）
+- 子行取自工具行自身的渲染结果，因此自定义渲染器（`minimal-tools`、`subagent`）的调用行样式随之变化，底色与正文统一按 `dim` 重新着色，行首圆点保持绿色（与展开后的工具圆点同色）
 
 ### 已知问题
 

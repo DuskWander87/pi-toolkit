@@ -664,7 +664,7 @@ export class ToolRunSummary extends Container {
 }
 
 /**
- * 摘要行：正文 dim，失败计数单独标红。
+ * 摘要行：正文用 muted（次级文字色），失败计数单独标红。
  *
  * 一段运行里只有个别调用失败时，整行变红会让人误以为整段失败；颜色只给计数片段。
  */
@@ -675,7 +675,7 @@ function styledSummaryLine(
 	theme: Theme | undefined,
 ): string {
 	const note = failed > 0 ? ` · ${failed} failed` : "";
-	const styled = theme ? theme.fg("dim", text) + theme.fg("error", note) : text + note;
+	const styled = theme ? theme.fg("muted", text) + theme.fg("error", note) : text + note;
 	return truncateToWidth(GUTTER_SPACES + styled, width);
 }
 

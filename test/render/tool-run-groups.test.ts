@@ -352,7 +352,7 @@ check("失败时标注数量", () => {
 	assert.ok(line.includes("1 failed"), line);
 });
 
-check("失败只把计数片段标红，摘要正文保持 dim", () => {
+check("失败只把计数片段标红，摘要正文用 muted", () => {
 	const themed = () => ({ fg: (name: string, text: string) => `{${name}|${text}}` }) as any;
 	const rows = [finishedBash("c1", "ls"), finish(bashRow("c2", "pwd"), true)];
 	const group = new ToolRunGroup({
@@ -363,7 +363,7 @@ check("失败只把计数片段标红，摘要正文保持 dim", () => {
 		requestRender() {},
 	});
 	const groupLine = group.render(200)[1]!;
-	assert.ok(groupLine.includes("{dim|ran 2 bash commands}"), groupLine);
+	assert.ok(groupLine.includes("{muted|ran 2 bash commands}"), groupLine);
 	assert.ok(groupLine.includes("{error| · 1 failed}"), groupLine);
 
 	const summary = new ToolRunSummary({
@@ -373,7 +373,7 @@ check("失败只把计数片段标红，摘要正文保持 dim", () => {
 		requestRender() {},
 	});
 	const summaryLine = summary.render(200)[1]!;
-	assert.ok(summaryLine.includes("{dim|ran 2 bash commands}"), summaryLine);
+	assert.ok(summaryLine.includes("{muted|ran 2 bash commands}"), summaryLine);
 	assert.ok(summaryLine.includes("{error| · 1 failed}"), summaryLine);
 });
 
