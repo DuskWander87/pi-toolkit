@@ -51,7 +51,7 @@ Pi coding agent 的扩展集合，按改动位置分两类：渲染类只改对�
 
 ## 主题
 
-`themes/` 下有两套配色，随包一起被发现，在 `/settings` → **Theme** 里选择：
+`themes/` 下有两套配色，随包装好即可在 `/settings` → **Theme** 里选择：
 
 | 主题 | 配色 |
 |---|---|
@@ -124,7 +124,7 @@ npm install --no-save --no-package-lock @earendil-works/pi-coding-agent@1.8.0 @e
 
 本机已经把 `node_modules` 指向 Pi 安装目录时，跳过这一步。
 
-测试放在 `test/` 下，按 `extensions/` 的目录分组：`test/render/*.test.ts`、`test/agent/*.test.ts`，一个扩展一个测试文件，覆盖项写在用例名里。`test/integration.test.ts` 覆盖多个扩展同时安装。`test/agent/subagent.test.ts` 的进程用例启动假 `pi` 跑子进程，需要 PATH 上有 `bash`（Windows 下由 Git Bash 或 WSL 提供）。
+测试放在 `test/` 下，按被检查的对象分组：`test/render/*.test.ts`、`test/agent/*.test.ts` 一个扩展一个测试文件，`test/theme/*.test.ts` 检查 `themes/` 下的配色文件，覆盖项写在用例名里。`test/integration.test.ts` 覆盖多个扩展同时安装。`test/agent/subagent.test.ts` 的进程用例启动假 `pi` 跑子进程，需要 PATH 上有 `bash`（Windows 下由 Git Bash 或 WSL 提供）。
 
 ## 许可
 

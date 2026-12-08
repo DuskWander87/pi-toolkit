@@ -51,14 +51,14 @@ Behavior, keybindings, implementation notes, and limits live in each directory's
 
 ## Themes
 
-`themes/` holds two palettes, discovered with the package; pick one under `/settings` → **Theme**:
+`themes/` holds two palettes that ship with the package; pick one under `/settings` → **Theme**:
 
 | Theme | Palette |
 |---|---|
 | [dusk](themes/dusk.json) | Purple-tinted text, Monokai code blocks |
 | [dusk-one-dark](themes/dusk-one-dark.json) | Atom One Dark palette: purple keywords, blue functions, green strings, orange numbers |
 
-Both sort the grayscale into `text` / `muted` / `dim`, so body text, summaries and secondary notes, and in-progress detail fade in that order. `dusk-one-dark` pins `text` to `#abb2bf` instead of following the terminal foreground, and gives user messages their own `#ffffff`, so what you type stays brighter than the reply.
+Both split the grayscale into three tiers, `text` / `muted` / `dim`, so body text, summaries and secondary notes, and in-progress detail fade in that order. `dusk-one-dark` pins `text` to `#abb2bf` instead of following the terminal foreground, and gives user messages their own `#ffffff`, so what you type stays brighter than the reply.
 
 ## Getting started
 
@@ -124,7 +124,7 @@ npm install --no-save --no-package-lock @earendil-works/pi-coding-agent@1.8.0 @e
 
 Skip this step when `node_modules` already points at your Pi installation.
 
-Tests live under `test/`, mirroring the `extensions/` directories (`test/render/*.test.ts`, `test/agent/*.test.ts`): one file per extension, with the covered cases spelled out in the case names; `test/integration.test.ts` covers several extensions installed together. The process cases in `test/agent/subagent.test.ts` launch a fake `pi` as a child process, so `bash` must be on `PATH` (Git Bash or WSL on Windows).
+Tests live under `test/`, grouped by what they check: `test/render/*.test.ts` and `test/agent/*.test.ts` hold one file per extension, `test/theme/*.test.ts` checks the palette files under `themes/`, with the covered cases spelled out in the case names; `test/integration.test.ts` covers several extensions installed together. The process cases in `test/agent/subagent.test.ts` launch a fake `pi` as a child process, so `bash` must be on `PATH` (Git Bash or WSL on Windows).
 
 ## License
 
