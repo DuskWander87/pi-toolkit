@@ -1,8 +1,8 @@
 /**
  * 主题文件校验：文件名与 name 一致，每个颜色值都是合法写法或能解析到的变量。
  *
- * 只检查主题文件自身的完整性，不依赖 Pi 内部的 token 清单：Pi 升级新增 token 时这里不会误报，
- * 手改主题留下的拼写错误与失效引用仍会被抓到。
+ * 只检查每个值能不能解析，不比对 Pi 内部的 token 清单，也不查键名：Pi 升级新增 token 时这里不会
+ * 误报，手改主题留下的失效引用与写错的颜色值仍会被抓到。
  *
  * 运行：npm test
  */
@@ -25,7 +25,7 @@ interface ThemeFile {
 }
 
 /**
- * 颜色可以是 hex、oklch/okhsl、0–255 索引、空串（终端默认），
+ * 颜色可以是 hex、oklch/okhsl、0 到 255 索引、空串（终端默认），
  * 或一个能链式解析到上述写法的变量名；循环引用与不存在的变量都算无效。
  */
 function resolvable(value: unknown, vars: Record<string, ColorValue>, seen: Set<string> = new Set()): boolean {
@@ -54,8 +54,10 @@ for (const { file, theme } of themes) {
 	});
 
 	check(`${file}：colors 与 export 的每个值都能解析`, () => {
+		const colors = theme.colors ?? {};
+		assert.ok(Object.keys(colors).length > 0, "colors 为空，等于没有校验");
 		const vars = theme.vars ?? {};
-		const broken = Object.entries({ ...theme.colors, ...(theme.export ?? {}) })
+		const broken = Object.entries({ ...colors, ...(theme.export ?? {}) })
 			.filter(([, value]) => !resolvable(value, vars))
 			.map(([key, value]) => `${key}=${JSON.stringify(value)}`);
 		assert.deepStrictEqual(broken, [], `无法解析的颜色：${broken.join(", ")}`);
