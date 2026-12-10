@@ -77,11 +77,11 @@ pi remove ./pi-toolkit/extensions/render/image-paste    # 卸载
 
 ### 依赖
 
-按 Pi 1.8.0 的内部行为实现，改版后可能失效：
+按 Pi 的内部行为实现，升级后可能失效：
 
 - 剪贴板图片经 `Editor.insertTextAtCursor` 插入（`interactive-mode.js` 的粘图分支）；若改走别的路径，补丁不再触发，输入框退回显示临时路径，提交时找不到标记就不动消息，效果等于没装这个扩展
 - 自定义编辑器的 `onPasteImage` 由 Pi 转发给默认编辑器；转发链路变了，粘图不再进入扩展编辑器
-- `pi` 命令跑的是 `dist/bundle/cli.js`，默认编辑器是 bundle 里的内联副本，`Editor` 原型补丁对它无效，所以 `session_start` 里必须再调一次 `ui.setEditorComponent`；`embedWorkingStatus` 是鸭子类型判定，少了它状态行退回独立行
+- `pi` 命令跑的是 `dist/bundle/cli.js`，默认编辑器是 `dist/bundle/chunks/` 里的内联副本，`Editor` 原型补丁对它无效，所以 `session_start` 里必须再调一次 `ui.setEditorComponent`；`embedWorkingStatus` 是鸭子类型判定，少了它状态行退回独立行
 
 ### 失效场景
 

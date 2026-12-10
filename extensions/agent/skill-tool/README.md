@@ -87,7 +87,7 @@ pi remove ./pi-toolkit/extensions/agent/skill-tool    # 卸载
 - Pi 的内部结构：`before_agent_start` 的 `systemPromptOptions` 得是可写对象；`stripFrontmatter`、`keyText`、`getMarkdownTheme` 从包根导出
 - 渲染槽位：`renderCall` / `renderResult` 的 `expanded`、`isError` 上下文，以及 `@earendil-works/pi-tui` 的 `Text`、`Markdown`。槽位缺失或抛错时交给 Pi 的兜底渲染
 
-以上在 Pi 1.8.0 验证，升级后可能失效。
+以上依赖项在 Pi 升级后可能失效。
 
 ### 已知问题
 
