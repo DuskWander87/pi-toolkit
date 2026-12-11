@@ -48,7 +48,7 @@
     "mdQuote": "",
     "mdQuoteBorder": "#3e4451",
     "mdHr": "#3e4451",
-    "mdListBullet": "blue",
+    "mdListBullet": "text",
     "toolDiffAdded": "green",
     "toolDiffRemoved": "red",
     "toolDiffContext": "mutedText",
