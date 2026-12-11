@@ -10,14 +10,17 @@ import os from "node:os";
 import path from "node:path";
 import {
 	CustomEditor,
+	UserMessageComponent,
 	getSelectListTheme,
 	initTheme,
 	type CustomEditorOptions,
 	type InputEventResult,
 	type KeybindingsManager,
+	type MarkdownTransformer,
+	type MarkdownTransformerOptions,
 } from "@earendil-works/pi-coding-agent";
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui";
-import extend, { installImagePasteMarkers } from "../../extensions/render/image-paste/index.ts";
+import extend, { installImagePasteMarkers, stripImageHints } from "../../extensions/render/image-paste/index.ts";
 import { PromptPrefixEditor } from "../../extensions/render/message-marks/index.ts";
 import { check, finish } from "../harness.ts";
 
@@ -26,6 +29,10 @@ initTheme("dark", false);
 type Handler = (event: unknown, ctx: unknown) => InputEventResult | Promise<InputEventResult>;
 
 const handlers = new Map<string, Handler>();
+const markdownRegistrations: Array<{
+	transformer: MarkdownTransformer;
+	options?: MarkdownTransformerOptions;
+}> = [];
 const notices: Array<[string, string | undefined]> = [];
 const ui = {
 	notify(message: string, type?: string) {
@@ -36,6 +43,9 @@ const ui = {
 extend({
 	on(event: string, handler: Handler) {
 		handlers.set(event, handler);
+	},
+	registerMarkdownTransformer(transformer: MarkdownTransformer, options?: MarkdownTransformerOptions) {
+		markdownRegistrations.push({ transformer, options });
 	},
 } as any);
 
@@ -318,6 +328,69 @@ step("session_start 包住已有编辑器工厂，空位时换上有状态行的
 	session({ type: "session_start" }, context(registered));
 	const reused = registered!(editorTui, editorTheme, editorKeybindings);
 	assert.ok(reused instanceof PromptPrefixEditor);
+});
+
+const RESIZE_HINT =
+	"[Image: original 2728x184, displayed at 2000x135. Multiply coordinates by 1.36 to map to original image.]";
+const CONVERSION_HINT = "[Image converted from image/heic to image/png.]";
+const OMITTED_HINT = "[Image omitted: could not be resized below the inline image size limit.]";
+
+step("注册仅作用于 user 消息的 markdown transformer", () => {
+	assert.equal(markdownRegistrations.length, 1);
+	assert.deepEqual(markdownRegistrations[0].options, { messageTypes: ["user"] });
+});
+
+step("隐藏末尾缩放提示与格式转换提示，不留多余空行", () => {
+	assert.equal(stripImageHints(`[Image #1] 这个配色可以改吗\n\n${RESIZE_HINT}`), "[Image #1] 这个配色可以改吗");
+	assert.equal(stripImageHints(`[Image #1]\n\n${CONVERSION_HINT}`), "[Image #1]");
+	assert.equal(stripImageHints(`[Image #1]\n\n${CONVERSION_HINT}\n${RESIZE_HINT}`), "[Image #1]");
+	assert.equal(stripImageHints(`\n\n${RESIZE_HINT}`), "");
+});
+
+step("保留图片失败提示，并与缩放/转换提示混排时仅隐藏缩放与转换行", () => {
+	assert.equal(stripImageHints(`[Image #1]\n\n${OMITTED_HINT}`), `[Image #1]\n\n${OMITTED_HINT}`);
+	assert.equal(
+		stripImageHints(`[Image #1][Image #2]\n\n${RESIZE_HINT}\n${OMITTED_HINT}`),
+		`[Image #1][Image #2]\n\n${OMITTED_HINT}`,
+	);
+	assert.equal(
+		stripImageHints(`[Image #1][Image #2][Image #3]\n\n${OMITTED_HINT}\n${CONVERSION_HINT}\n${RESIZE_HINT}`),
+		`[Image #1][Image #2][Image #3]\n\n${OMITTED_HINT}`,
+	);
+});
+
+step("不误删正文中间引用、无双换行分隔或混有正文的末尾段落", () => {
+	const quoted = `为什么会出现：\n\n${RESIZE_HINT}\n\n这是因为什么`;
+	assert.equal(stripImageHints(quoted), quoted);
+	assert.equal(stripImageHints(RESIZE_HINT), RESIZE_HINT);
+	const mixedTail = `[Image #1]\n\n${RESIZE_HINT}\n用户手写的一行`;
+	assert.equal(stripImageHints(mixedTail), mixedTail);
+});
+
+step("UserMessageComponent 经 transformer 渲染后不显示缩放与转换提示，仍显示失败提示", () => {
+	const { transformer } = markdownRegistrations[0];
+	const renderedHidden = new UserMessageComponent(
+		`[Image #1] 看一下\n\n${CONVERSION_HINT}\n${RESIZE_HINT}`,
+		undefined,
+		1,
+		[transformer],
+	)
+		.render(120)
+		.join("\n");
+	assert.ok(renderedHidden.includes("[Image #1] 看一下"), renderedHidden);
+	assert.ok(!renderedHidden.includes("Multiply coordinates"), renderedHidden);
+	assert.ok(!renderedHidden.includes("Image converted"), renderedHidden);
+
+	const renderedOmitted = new UserMessageComponent(
+		`[Image #1][Image #2]\n\n${RESIZE_HINT}\n${OMITTED_HINT}`,
+		undefined,
+		1,
+		[transformer],
+	)
+		.render(120)
+		.join("\n");
+	assert.ok(!renderedOmitted.includes("Multiply coordinates"), renderedOmitted);
+	assert.ok(renderedOmitted.includes("Image omitted:"), renderedOmitted);
 });
 
 finish();

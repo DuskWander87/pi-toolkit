@@ -7,6 +7,9 @@
  * 标记对不上文件时（文件被清掉、`/reload` 后表丢了、`↳` 收回队列重发）剥掉标记并提示，
  * 绝不挂错图。
  *
+ * 渲染用户消息时隐藏 Pi 追加在末尾的图片缩放与格式转换提示，保留失败提示；只改终端显示，
+ * 发给模型的文本和会话记录保持原样。
+ *
  * 拦截点是 Pi 的 `Editor.insertTextAtCursor`：剪贴板图片走这条路，普通文本与 Finder
  * 路径不走；只认 `os.tmpdir()` 下 `pi-clipboard-<uuid>.<ext>` 形状的路径，其余原样插入。
  * 编号取「文本里已有的最大编号」与「表里已有的最大编号」的较大值加一；每次交互式提交
@@ -147,9 +150,44 @@ async function transformInput(
 	return { result: { action: "transform", text: removeMarkers(text, stale), images }, stale };
 }
 
+/** Pi 缩放图片后追加的尺寸提示。 */
+const RESIZE_HINT =
+	/^\[Image: original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by \d+(?:\.\d+)? to map to original image\.\]$/;
+
+/** Pi 转换图片格式后追加的提示。 */
+const CONVERSION_HINT = /^\[Image converted from [^\s\]]+ to [^\s\]]+\.\]$/;
+
+/** Pi 丢弃图片后追加的失败提示；参与识别末尾提示块，但保留显示。 */
+const OMITTED_HINT = /^\[Image omitted: .+\]$/;
+
+function isHiddenImageHint(line: string): boolean {
+	return RESIZE_HINT.test(line) || CONVERSION_HINT.test(line);
+}
+
+/**
+ * 去掉用户消息末尾由 Pi 追加的图片缩放与格式转换提示，保留失败提示与正文。
+ *
+ * Pi 总是把图片处理提示拼在消息末尾的 `\n\n` 之后；这里只检查最后一个 `\n\n` 后的段落，
+ * 且整段都是提示行才动手，避免误伤正文里引用的同类文本。
+ */
+export function stripImageHints(markdown: string): string {
+	const splitAt = markdown.lastIndexOf("\n\n");
+	if (splitAt === -1) return markdown;
+	const lines = markdown.slice(splitAt + 2).split("\n");
+	if (!lines.every((line) => isHiddenImageHint(line) || OMITTED_HINT.test(line))) {
+		return markdown;
+	}
+	const kept = lines.filter((line) => !isHiddenImageHint(line));
+	if (kept.length === lines.length) return markdown;
+	const head = markdown.slice(0, splitAt);
+	return kept.length > 0 ? `${head}\n\n${kept.join("\n")}` : head;
+}
+
 installImagePasteMarkers();
 
 export default function (pi: ExtensionAPI) {
+	pi.registerMarkdownTransformer(stripImageHints, { messageTypes: ["user"] });
+
 	pi.on("input", async (event, ctx) => {
 		if (event.source !== "interactive") return;
 		if (parseMarkers(event.text).length === 0) {

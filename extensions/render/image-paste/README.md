@@ -35,6 +35,18 @@
 - 每次交互式提交后清空编号表（不带标记的提交也清），下一条消息从 `#1` 起
 - 编号不跨消息累计，上一条消息的 `[Image #N]` 复制到新消息里按失配处理
 
+### 处理提示过滤
+
+Pi 发图前会自动缩放超大图或转换格式，并在用户消息末尾追加提示行。转录区显示用户消息时，只保留失败提示，隐藏缩放与格式转换提示：
+
+| Pi 追加的提示 | 终端显示 | 发给模型 |
+|---|---|---|
+| `[Image: original … displayed at … Multiply coordinates by …]`（缩放） | 隐藏 | 保留 |
+| `[Image converted from … to …]`（格式转换） | 隐藏 | 保留 |
+| `[Image omitted: …]`（失败） | 保留 | 保留 |
+
+过滤只影响终端显示，发给模型和写入会话的原文不变。只处理消息末尾 `\n\n` 后整段都是提示行的部分，正文里穿插引用的同类文本不受影响。
+
 ### 失效提示
 
 标记找不到对应文件时，从文本里删掉该标记并提示：
@@ -82,6 +94,7 @@ pi remove ./pi-toolkit/extensions/render/image-paste    # 卸载
 - 剪贴板图片经 `Editor.insertTextAtCursor` 插入（`interactive-mode.js` 的粘图分支）；若改走别的路径，补丁不再触发，输入框退回显示临时路径，提交时找不到标记就不动消息，效果等于没装这个扩展
 - 自定义编辑器的 `onPasteImage` 由 Pi 转发给默认编辑器；转发链路变了，粘图不再进入扩展编辑器
 - `pi` 命令跑的是 `dist/bundle/cli.js`，默认编辑器是 `dist/bundle/chunks/` 里的内联副本，`Editor` 原型补丁对它无效，所以 `session_start` 里必须再调一次 `ui.setEditorComponent`；`embedWorkingStatus` 是鸭子类型判定，少了它状态行退回独立行
+- 图片处理提示由 `agent-session.js` 拼在用户消息末尾 `\n\n` 之后，文案来自 `image-resize.js` 与 `image-process.js`；若 Pi 改了拼接方式或文案，正则不再命中，终端退回显示原提示行，不影响发给模型
 
 ### 失效场景
 
@@ -104,11 +117,12 @@ pi remove ./pi-toolkit/extensions/render/image-paste    # 卸载
 - **标记插入**：模块加载时给 `Editor.prototype.insertTextAtCursor` 打补丁，补丁位挂在原型上保证幂等。插入的文本满足「不含换行 + `dirname === os.tmpdir()` + 文件名匹配 `pi-clipboard-<uuid>.<ext>`」时，按编号规则算出 `N`、把路径记进编号表、以 `[Image #N]` 调原方法；其余文本一律原样交给原方法。编号表存在 `globalThis[Symbol.for("pi-toolkit.image-paste")]`，`/reload` 前后共用
 - **提交转换**：`input` 事件只处理 `source === "interactive"` 的文本。不带标记时只清空编号表；带标记时按出现顺序去重取编号，逐个读文件并用 `detectSupportedImageMimeTypeFromFile` 判类型，成功则拼成 `{ type: "image", mimeType, data }`，接在调用方已带上的附件之后；缺表、读不到、类型不认识都算失配，统一从文本里删掉标记并汇总成一条 `warning`。收尾清空编号表并返回 `transform`，没有图片时也返回（只剥标记）
 - **编辑器注册**：`session_start` 里仅对 `hasUI && mode === "tui"` 生效。先取当前工厂，若它带本扩展的标记就取内层（避免 `/reload` 层层套娃），再注册一个委托工厂：有内层就调内层，没有就 `new CustomEditor(..., { embedWorkingStatus: true })`；新工厂挂同一个标记
+- **提示过滤**：用 `registerMarkdownTransformer` 注册仅对 `messageTypes: ["user"]` 生效的转换函数。渲染用户消息时检查最后一个 `\n\n` 后的段落，整段都是 Pi 图片提示行时去掉缩放与格式转换提示，保留 `[Image omitted: …]`；发给模型和写入会话的原文不变
 - **顺序与去重**：图片附件按标记在文本里第一次出现的顺序排列，同一编号只取一次；提交时调用方已带上的附件排在标记图片之前，模型看到的顺序与两边的引用顺序一致
 
 ## 测试
 
-`test/render/image-paste.test.ts` 覆盖标记插入（剪贴板路径换成 `#1` / `#2`、普通文本与 Finder 路径原样、非临时目录的同名文件原样、文本已有 `[Image #7]` 时下一个是 `#8`）、提交转换（读出真 PNG 的 base64、标记保留、编号表清空、同一标记只附一张、删掉标记后不附、已有附件排在标记图片之前）、编号表生命周期（不带标记的提交也清表、下一条消息从 `#1` 起、上一条消息的编号不在新消息里挂上旧图）、失配处理（剥标记 + 单条与多条提示文案、文本里不残留裸标记）、来源过滤（`extension` 与无标记不返回 `transform`），原型补丁的幂等与「补丁之后才注册的编辑器仍然插入标记」，以及 `session_start` 对已有编辑器工厂的包装（空位时换上有 `embedWorkingStatus` 的 `CustomEditor`、`/reload` 时不套娃）。运行方式见[根 README](../../../README.md#测试)。
+`test/render/image-paste.test.ts` 覆盖标记插入（剪贴板路径换成 `#1` / `#2`、普通文本与 Finder 路径原样、非临时目录的同名文件原样、文本已有 `[Image #7]` 时下一个是 `#8`）、提交转换（读出真 PNG 的 base64、标记保留、编号表清空、同一标记只附一张、删掉标记后不附、已有附件排在标记图片之前）、编号表生命周期（不带标记的提交也清表、下一条消息从 `#1` 起、上一条消息的编号不在新消息里挂上旧图）、失配处理（剥标记 + 单条与多条提示文案、文本里不残留裸标记）、来源过滤（`extension` 与无标记不返回 `transform`）、原型补丁的幂等与「补丁之后才注册的编辑器仍然插入标记」、`session_start` 对已有编辑器工厂的包装（空位时换上有 `embedWorkingStatus` 的 `CustomEditor`、`/reload` 时不套娃），以及用户消息提示过滤（只对 `user` 消息生效、隐藏末尾缩放与格式转换提示且不留多余空行、混排时保留失败提示、不误伤正文引用与混有正文的末尾段落、`UserMessageComponent` 渲染结果）。运行方式见[根 README](../../../README.md#测试)。
 
 ---
 
