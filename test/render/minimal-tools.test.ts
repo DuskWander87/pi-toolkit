@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import chalk from "chalk";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { backgroundAnsi, Box, stripTerminalSequences, Text, visibleWidth } from "@earendil-works/pi-tui";
-import extend from "../../extensions/render/minimal-tools/index.ts";
+import extend, { formatToolName } from "../../extensions/render/minimal-tools/index.ts";
 import { check, finish } from "../harness.ts";
 
 const usedColors = new Set<string>();
@@ -112,11 +112,47 @@ console.log("== 行首缩进（outputPad=1） ==");
 	);
 }
 
+// ---------------------------------------------------------------- 0. 工具展示名（大驼峰）
+check("formatToolName 把注册名转为大驼峰，ls / codemode 用惯例拼写", () => {
+	const cases: Array<[string, string]> = [
+		["bash", "Bash"],
+		["read", "Read"],
+		["write", "Write"],
+		["edit", "Edit"],
+		["grep", "Grep"],
+		["find", "Find"],
+		["ls", "LS"],
+		["LS", "LS"],
+		["codemode", "CodeMode"],
+		["weird-tool", "WeirdTool"],
+		["source_check", "SourceCheck"],
+		["web_search", "WebSearch"],
+		["readFile", "ReadFile"],
+		["ReadFile", "ReadFile"],
+		["getHTTPResponse", "GetHTTPResponse"],
+		["mcp__context7__query-docs", "McpContext7QueryDocs"],
+		["fs.read_file", "FsReadFile"],
+		["github:create_issue", "GithubCreateIssue"],
+		["ns/sub_tool", "NsSubTool"],
+		["_leading__trailing-", "LeadingTrailing"],
+		["---", "---"],
+		["", ""],
+		["查天气", "查天气"],
+		["constructor", "Constructor"],
+		["Constructor", "Constructor"],
+		["__proto__", "Proto"],
+		["toString", "ToString"],
+	];
+	for (const [input, expected] of cases) {
+		assert.equal(formatToolName(input), expected, input);
+	}
+});
+
 // ---------------------------------------------------------------- 1. 运行中
 check("bash 执行中：只有调用行，结果行不占行", () => {
 	const r = renderers("bash");
 	const running = ctx({ isPartial: true, durationMs: undefined, args: { command: "sleep 5" } });
-	assert.equal(dedent(text(r.renderCall({ command: "sleep 5" }, theme, running))), "bash sleep 5");
+	assert.equal(dedent(text(r.renderCall({ command: "sleep 5" }, theme, running))), "Bash sleep 5");
 	assert.equal(
 		text(r.renderResult({ content: [] }, { expanded: false, isPartial: true }, theme, running)),
 		"",
@@ -130,7 +166,7 @@ check("bash 超长命令（150 字符）截断为 100 字符 + 省略号", () =>
 	const r = renderers("bash");
 	const call = dedent(text(r.renderCall({ command: "x".repeat(150) }, theme, ctx({ isPartial: true, durationMs: undefined }))));
 	assert.ok(call.endsWith("…"), `未截断: ...${call.slice(-6)}`);
-	assert.equal(call.slice("bash ".length).length, 101, `正文长度 ${call.slice("bash ".length).length}`);
+	assert.equal(call.slice("Bash ".length).length, 101, `正文长度 ${call.slice("Bash ".length).length}`);
 });
 
 // ---------------------------------------------------------------- 3. 多行命令单行化
@@ -139,17 +175,17 @@ check("bash 多行命令压成单行", () => {
 	const call = dedent(
 		text(r.renderCall({ command: "echo 1\necho 2\n\n  echo 3\t" }, theme, ctx({ isPartial: true, durationMs: undefined }))),
 	);
-	assert.equal(call, "bash echo 1 echo 2 echo 3");
+	assert.equal(call, "Bash echo 1 echo 2 echo 3");
 });
 
 // ---------------------------------------------------------------- 4. 结束收起
-check("bash 结束后收起：调用行让位，只留一行 `bash <命令>`", () => {
+check("bash 结束后收起：调用行让位，只留一行 `Bash <命令>`", () => {
 	const r = renderers("bash");
 	const done = ctx({ args: { command: "echo hi" } });
 	assert.equal(text(r.renderCall({ command: "echo hi" }, theme, done)), "", "收起态调用行应让位给摘要行");
 	assert.equal(
 		dedent(text(r.renderResult({ content: [{ type: "text", text: "hi" }] }, { expanded: false, isPartial: false }, theme, done))),
-		"bash echo hi",
+		"Bash echo hi",
 	);
 });
 
@@ -158,7 +194,7 @@ check("bash 出错：命令行保留 + 错误块 + 空行压缩", () => {
 	usedColors.clear();
 	const r = renderers("bash");
 	const failed = ctx({ isError: true, durationMs: 12 });
-	assert.equal(dedent(text(r.renderCall({ command: "false" }, theme, failed))), "bash false");
+	assert.equal(dedent(text(r.renderCall({ command: "false" }, theme, failed))), "Bash false");
 	assert.ok(usedColors.has("fg:toolTitle"), "调用行未用 toolTitle 着色");
 
 	usedColors.clear();
@@ -175,7 +211,7 @@ check("bash 出错：命令行保留 + 错误块 + 空行压缩", () => {
 check("bash 展开：标题行在外，正文独占块", () => {
 	const r = renderers("bash");
 	const expanded = ctx({ durationMs: 90, expanded: true, args: { command: "ls -la" } });
-	assert.equal(dedent(text(r.renderCall({ command: "ls -la" }, theme, expanded))), "bash ls -la");
+	assert.equal(dedent(text(r.renderCall({ command: "ls -la" }, theme, expanded))), "Bash ls -la");
 	const result = text(r.renderResult({ content: [{ type: "text", text: "a\nb" }] }, { expanded: true, isPartial: false }, theme, expanded));
 	assert.equal(dedent(result), "a\nb");
 });
@@ -183,13 +219,13 @@ check("bash 展开：标题行在外，正文独占块", () => {
 // ---------------------------------------------------------------- 7. 收起摘要
 check("各工具收起：一行 `调用行 · 量化`，调用行让位", () => {
 	const cases: Array<[string, any, Record<string, unknown>, string]> = [
-		["read", { content: [{ type: "text", text: "l1\nl2\nl3" }] }, { args: { path: "src/a.ts" } }, "read src/a.ts · 3 lines"],
-		["read", { content: [{ type: "text", text: "only" }] }, { args: { path: "a.ts" } }, "read a.ts · 1 line"],
-		["grep", { content: [{ type: "text", text: "m1\nm2" }] }, { args: { pattern: "TODO" } }, "grep /TODO/ · 2 matches"],
-		["grep", { content: [{ type: "text", text: "m1" }] }, { args: { pattern: "TODO" } }, "grep /TODO/ · 1 match"],
-		["find", { content: [{ type: "text", text: "f1" }] }, { args: { pattern: "*.ts" } }, "find *.ts · 1 file"],
-		["ls", { content: [{ type: "text", text: "a\nb\nc" }] }, {}, "ls . · 3 entries"],
-		["ls", { content: [{ type: "text", text: "a" }] }, { args: { path: "src" } }, "ls src · 1 entry"],
+		["read", { content: [{ type: "text", text: "l1\nl2\nl3" }] }, { args: { path: "src/a.ts" } }, "Read src/a.ts · 3 lines"],
+		["read", { content: [{ type: "text", text: "only" }] }, { args: { path: "a.ts" } }, "Read a.ts · 1 line"],
+		["grep", { content: [{ type: "text", text: "m1\nm2" }] }, { args: { pattern: "TODO" } }, "Grep /TODO/ · 2 matches"],
+		["grep", { content: [{ type: "text", text: "m1" }] }, { args: { pattern: "TODO" } }, "Grep /TODO/ · 1 match"],
+		["find", { content: [{ type: "text", text: "f1" }] }, { args: { pattern: "*.ts" } }, "Find *.ts · 1 file"],
+		["ls", { content: [{ type: "text", text: "a\nb\nc" }] }, {}, "LS . · 3 entries"],
+		["ls", { content: [{ type: "text", text: "a" }] }, { args: { path: "src" } }, "LS src · 1 entry"],
 	];
 	for (const [name, result, overrides, expected] of cases) {
 		const r = renderers(name);
@@ -207,9 +243,9 @@ check("历史回放的收起态只留结果行", () => {
 	// Pi 的回放路径只调 `setExpanded` 与 `updateResult`，不调 `markExecutionStarted` /
 	// `setArgsComplete`，两个字段都是 `false`；渲染器不能把它当成「正在跑」。
 	const cases: Array<[string, Record<string, unknown>, string]> = [
-		["bash", { command: "npm test" }, "bash npm test"],
-		["read", { path: "src/a.ts" }, "read src/a.ts · 3 lines"],
-		["weird-tool", { script: "Get-Process" }, "weird-tool Get-Process · 3 lines"],
+		["bash", { command: "npm test" }, "Bash npm test"],
+		["read", { path: "src/a.ts" }, "Read src/a.ts · 3 lines"],
+		["weird-tool", { script: "Get-Process" }, "WeirdTool Get-Process · 3 lines"],
 	];
 	for (const [name, args, summary] of cases) {
 		const r = renderers(name);
@@ -225,7 +261,7 @@ check("历史回放的收起态只留结果行", () => {
 
 check("实时流程里参数已齐、工具尚未开始时调用行仍在", () => {
 	const pending = ctx({ executionStarted: false, argsComplete: true });
-	assert.equal(dedent(text(renderers("bash").renderCall({ command: "npm test" }, theme, pending))), "bash npm test");
+	assert.equal(dedent(text(renderers("bash").renderCall({ command: "npm test" }, theme, pending))), "Bash npm test");
 });
 
 check("收起摘要的量化用 dim，标题沿用 toolTitle / accent", () => {
@@ -274,13 +310,27 @@ check("尾部上限/截断提示行不计入条目数", () => {
 check("表外工具无上游渲染时套用折叠", () => {
 	const generic = renderers("weird-tool");
 	const running = ctx({ isPartial: true, durationMs: undefined, args: { script: "Get-Process" } });
-	assert.equal(dedent(text(generic.renderCall({ script: "Get-Process" }, theme, running))), "weird-tool Get-Process");
+	assert.equal(dedent(text(generic.renderCall({ script: "Get-Process" }, theme, running))), "WeirdTool Get-Process");
 	assert.equal(text(generic.renderResult({ content: [] }, { expanded: false, isPartial: true }, theme, running)), "");
 	const done = ctx({ args: { script: "Get-Process" } });
 	assert.equal(
 		dedent(text(generic.renderResult({ content: [{ type: "text", text: "p1\np2" }] }, { expanded: false, isPartial: false }, theme, done))),
-		"weird-tool Get-Process · 2 lines",
+		"WeirdTool Get-Process · 2 lines",
 	);
+});
+
+check("表外工具名与 Object.prototype 属性同名时仍走通用折叠", () => {
+	for (const [name, expected] of [
+		["constructor", "Constructor · 1 line"],
+		["toString", "ToString · 1 line"],
+	] as const) {
+		const generic = renderers(name);
+		assert.equal(
+			dedent(text(generic.renderResult({ content: [{ type: "text", text: "ok" }] }, { expanded: false, isPartial: false }, theme, ctx()))),
+			expected,
+			name,
+		);
+	}
 });
 
 // ---------------------------------------------------------------- 10. 上游让位
@@ -306,12 +356,12 @@ check("上游没有渲染槽时仍用折叠", () => {
 	const generic = renderers("weird-tool", {});
 	assert.equal(
 		dedent(text(generic.renderResult({ content: [{ type: "text", text: "a\nb" }] }, { expanded: false, isPartial: false }, theme, ctx()))),
-		"weird-tool · 2 lines",
+		"WeirdTool · 2 lines",
 	);
 	// next() 返回 undefined 时同样退化到折叠。
 	assert.equal(
 		dedent(text(renderers("another-tool").renderResult({ content: [] }, { expanded: false, isPartial: false }, theme, ctx()))),
-		"another-tool · 0 lines",
+		"AnotherTool · 0 lines",
 	);
 });
 
@@ -327,7 +377,7 @@ check("无上游渲染槽的图片结果由 Pi 独立渲染", () => {
 	const generic = renderers("image-tool");
 	assert.equal(
 		dedent(text(generic.renderResult({ content: [{ type: "image", data: "x", mimeType: "image/png" }] }, { expanded: false, isPartial: false }, theme, ctx()))),
-		"image-tool · 0 lines",
+		"ImageTool · 0 lines",
 	);
 });
 
@@ -345,7 +395,7 @@ check("read 读取图片时摘要显示 image", () => {
 				),
 			),
 		),
-		"read a.png · image",
+		"Read a.png · image",
 	);
 	// 图片块与多行文本共存时仍按图片处理。
 	assert.equal(
@@ -359,7 +409,7 @@ check("read 读取图片时摘要显示 image", () => {
 				),
 			),
 		),
-		"read a.png · image",
+		"Read a.png · image",
 	);
 });
 
@@ -376,7 +426,7 @@ check("Ctrl+O 展开：标题行 + 正文块", () => {
 		const r = renderers(name);
 		const expanded = ctx({ expanded: true, args });
 		const header = dedent(text(r.renderCall(args, theme, expanded)));
-		assert.ok(header.startsWith(name), `${name} 标题行应以工具名开头：${header}`);
+		assert.ok(header.startsWith(formatToolName(name)), `${name} 标题行应以大驼峰工具名开头：${header}`);
 		const rows = dedent(text(r.renderResult({ content: [{ type: "text", text: "x" }] }, { expanded: true, isPartial: false }, theme, expanded))).split("\n");
 		assert.deepEqual(rows, ["x"], `${name} 展开块只应包含正文`);
 	}
@@ -387,7 +437,7 @@ check("edit 展示 diff：块尾增删统计，超过 30 行截断", () => {
 	const edit = renderers("edit");
 	const diff = `-1 old\n+1 new\n${Array.from({ length: 40 }, (_, i) => `+${i + 2} line`).join("\n")}\n`;
 	const context = ctx({ args: { path: "C:/tmp/a.ts" } });
-	assert.equal(dedent(text(edit.renderCall(context.args, theme, context))), "edit C:/tmp/a.ts");
+	assert.equal(dedent(text(edit.renderCall(context.args, theme, context))), "Edit C:/tmp/a.ts");
 	const out = dedent(
 		text(edit.renderResult({ content: [{ type: "text", text: "ok" }], details: { diff } }, { expanded: false, isPartial: false }, theme, context)),
 	);
@@ -810,7 +860,7 @@ check("write 展示写入预览：行数 + 超过 10 行截断提示", () => {
 	const write = renderers("write");
 	const content = Array.from({ length: 15 }, (_, i) => `line${i}`).join("\n");
 	const context = ctx({ args: { path: "C:/tmp/b.ts", content } });
-	assert.equal(dedent(text(write.renderCall(context.args, theme, context))), "write C:/tmp/b.ts");
+	assert.equal(dedent(text(write.renderCall(context.args, theme, context))), "Write C:/tmp/b.ts");
 	const out = dedent(
 		text(write.renderResult({ content: [{ type: "text", text: "ok" }] }, { expanded: false, isPartial: false }, theme, context)),
 	);
@@ -1005,10 +1055,10 @@ check("codemode 定制渲染优先于上游，调用前与非法参数各按口�
 	assert.equal(r.renderShell, "self");
 
 	const pending = ctx({ isPartial: true, durationMs: undefined, executionStarted: false });
-	assert.equal(dedent(text(r.renderCall({ code: "return 42" }, theme, pending))), "codemode");
+	assert.equal(dedent(text(r.renderCall({ code: "return 42" }, theme, pending))), "CodeMode");
 
 	const invalid = ctx({ isPartial: true, durationMs: undefined, executionStarted: false });
-	assert.equal(dedent(text(r.renderCall({ code: 123 }, theme, invalid))), "codemode [invalid arg]");
+	assert.equal(dedent(text(r.renderCall({ code: 123 }, theme, invalid))), "CodeMode [invalid arg]");
 
 	// 成功收起后调用行让位给结果行。
 	assert.equal(text(r.renderCall({ code: "return 42" }, theme, ctx())), "");
@@ -1036,7 +1086,7 @@ check("codemode 执行中：顶部进度行 + └ 正在执行的嵌套调用，
 	assert.deepEqual(callComp.render(80), [], "结果行已接管标题，调用行不再重复渲染");
 	const lines = resultComp.render(80).map((line: string) => line.trim());
 	assert.equal(lines.length, 2, JSON.stringify(lines));
-	assert.match(lines[0]!, /^codemode · 1\/2 calls · \d+\.\ds$/);
+	assert.match(lines[0]!, /^CodeMode · 1\/2 calls · \d+\.\ds$/);
 	assert.equal(lines[1], '└ … read {"path":"src/b.ts"}');
 
 	// 没有运行中的嵌套调用时不显示 └ 子行。
@@ -1102,7 +1152,7 @@ check("codemode 收起态：合并嵌套调用、展示费用/失败/回放耗�
 			),
 		),
 	);
-	assert.equal(grouped, "codemode find, read × 4 · 0.2s");
+	assert.equal(grouped, "CodeMode find, read × 4 · 0.2s");
 	assert.equal(usedColors.has("bg:toolPendingBg"), false);
 
 	// 2. 含模型调用费用与部分失败（失败段用 error 色）。
@@ -1129,7 +1179,7 @@ check("codemode 收起态：合并嵌套调用、展示费用/失败/回放耗�
 			),
 		),
 	);
-	assert.equal(costAndFail, "codemode read, models.classify × 2<err> · 1 failed</err> · $0.0040 · 0.5s");
+	assert.equal(costAndFail, "CodeMode read, models.classify × 2<err> · 1 failed</err> · $0.0040 · 0.5s");
 
 	// 3. 无嵌套调用的纯脚本：有输出计行数，无输出只留耗时；历史回放无 durationMs 时从 Wall time 回退。
 	const pure = dedent(
@@ -1148,7 +1198,7 @@ check("codemode 收起态：合并嵌套调用、展示费用/失败/回放耗�
 			),
 		),
 	);
-	assert.equal(pure, "codemode · 3 lines · 0.3s");
+	assert.equal(pure, "CodeMode · 3 lines · 0.3s");
 
 	const emptyOut = dedent(
 		text(
@@ -1163,7 +1213,7 @@ check("codemode 收起态：合并嵌套调用、展示费用/失败/回放耗�
 			),
 		),
 	);
-	assert.equal(emptyOut, "codemode · 0.1s");
+	assert.equal(emptyOut, "CodeMode · 0.1s");
 });
 
 check("codemode 失败时不折叠：标题 + 失败调用与错误输出进块", () => {
@@ -1200,7 +1250,7 @@ check("codemode 失败时不折叠：标题 + 失败调用与错误输出进块"
 	assert.ok(usedColors.has("bg:toolPendingBg"));
 	assert.ok(usedColors.has("fg:error"));
 	const lines = out.split("\n");
-	assert.equal(lines[0], "codemode find, read · 1 failed · 0.2s");
+	assert.equal(lines[0], "CodeMode find, read · 1 failed · 0.2s");
 	assert.ok(out.includes('✗ read {"path":"missing.ts"}'), out);
 	assert.ok(out.includes("ENOENT: no such file"), out);
 	assert.ok(out.includes("Script error:"), out);
@@ -1234,7 +1284,7 @@ check("codemode 展开态：标题在块外，块内显示脚本、全部调用�
 		),
 	);
 	assert.ok(usedColors.has("bg:toolPendingBg"));
-	assert.equal(expanded.split("\n")[0], "codemode find, models.classify × 2 · $0.0050 · 0.4s");
+	assert.equal(expanded.split("\n")[0], "CodeMode find, models.classify × 2 · $0.0050 · 0.4s");
 	assert.ok(expanded.includes("const x = 1;"), expanded);
 	assert.ok(expanded.includes('✓ find {"pattern":"*.ts"} 18ms'), expanded);
 	assert.ok(expanded.includes("Model calls: $0.0050"), expanded);
@@ -1388,7 +1438,7 @@ check("codemode 边界输入：畸形 Wall time、NaN 费用与含换行的嵌�
 			failCtx,
 		),
 	);
-	assert.equal(dedent(text(callComp)), "codemode", "renderResult 异常回退时调用行标题应保持可见");
+	assert.equal(dedent(text(callComp)), "CodeMode", "renderResult 异常回退时调用行标题应保持可见");
 });
 
 // ---------------------------------------------------------------- 18. 语法高亮（依赖 Pi 真实主题，置于末尾以免影响上方 mock 用例）

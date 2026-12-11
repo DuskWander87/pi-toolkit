@@ -182,7 +182,7 @@ check("三扩展同时安装时用户、摘要与工具行左缘一致", () => {
 check("历史回放的工具行收起后只剩一行", () => {
 	const replayed = toolRow("replay-1", "npm test", { started: false });
 	const lines = bodyLines(plain(replayed.render(WIDTH))).map((line) => line.trim());
-	assert.deepEqual(lines, ["● bash npm test"], JSON.stringify(lines));
+	assert.deepEqual(lines, ["● Bash npm test"], JSON.stringify(lines));
 });
 
 check("静默轮次的思考正文只在展开后出现", () => {
@@ -362,7 +362,7 @@ check("codemode 在三扩展同时安装时逐条紧凑显示，不进摘要且�
 	const runningLines = bodyLines(row.render(WIDTH));
 	assert.equal(runningLines.length, 2, JSON.stringify(plain(runningLines)));
 	assert.equal(runningLines.some((line) => bgOf(line) !== undefined), false, JSON.stringify(plain(runningLines)));
-	assert.ok(plain(runningLines)[0]!.startsWith("● codemode · 1/2 calls"), JSON.stringify(plain(runningLines)));
+	assert.ok(plain(runningLines)[0]!.startsWith("● CodeMode · 1/2 calls"), JSON.stringify(plain(runningLines)));
 	assert.ok(plain(runningLines)[1]!.startsWith("  └ … read "), JSON.stringify(plain(runningLines)));
 
 	// 2. 结束后与普通 bash 同处一个区间：codemode 收成 1 行无底色、不计入摘要行。
@@ -390,7 +390,7 @@ check("codemode 在三扩展同时安装时逐条紧凑显示，不进摘要且�
 	const collapsed = bodyLines(chat.render(WIDTH));
 	assert.equal(collapsed.length, 2, JSON.stringify(plain(collapsed)));
 	assert.equal(plain(collapsed)[0]!.trimEnd(), "  ran 1 bash command");
-	assert.equal(plain(collapsed)[1]!.trimEnd(), "● codemode find, read · 0.2s");
+	assert.equal(plain(collapsed)[1]!.trimEnd(), "● CodeMode find, read · 0.2s");
 	assert.equal(bgOf(collapsed[1]!), undefined, "收起态 codemode 不应铺底色");
 
 	// 3. 展开态：标题在块外无底色，内容块带 toolPendingBg 底色。

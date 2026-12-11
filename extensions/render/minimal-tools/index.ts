@@ -2,7 +2,7 @@
  * minimal-tools
  *
  * 工具调用的显示：
- * - 执行中：只有调用行（`bash npm test`）
+ * - 执行中：只有调用行（`Bash npm test`）
  * - 结束后：收成一行 `调用行 · 量化`；edit / write 直接展示改动内容
  *
  * 展开（Ctrl+O）或出错时显示完整内容。
@@ -773,9 +773,24 @@ class DiffLines implements Component {
 	}
 }
 
-/** 标题行：工具名 + 参数；工具名取注册名，不另起别名。 */
+/** 无分隔符工具名的惯例拼写：缩写与复合词单独映射。 */
+const TOOL_DISPLAY_NAMES = new Map<string, string>([
+	["ls", "LS"],
+	["codemode", "CodeMode"],
+]);
+
+/** 工具注册名转为大驼峰展示名：`weird-tool` → `WeirdTool`、`source_check` → `SourceCheck`、`readFile` → `ReadFile`。 */
+export function formatToolName(name: string): string {
+	const special = TOOL_DISPLAY_NAMES.get(name.toLowerCase());
+	if (special) return special;
+	const parts = name.split(/[-_.:/\s]+/).filter(Boolean);
+	if (parts.length === 0) return name;
+	return parts.map((part) => part.replace(/^./u, (ch) => ch.toUpperCase())).join("");
+}
+
+/** 标题行：大驼峰工具名 + 参数。 */
 function toolHeader(theme: RenderTheme, name: string, detail: string, suffix = ""): string {
-	const head = theme.fg("toolTitle", theme.bold(name));
+	const head = theme.fg("toolTitle", theme.bold(formatToolName(name)));
 	const body = detail ? ` ${theme.fg("accent", detail)}` : "";
 	return `${head}${body}${suffix}`;
 }
@@ -1006,7 +1021,7 @@ class SingleLine implements Component {
 	invalidate(): void {}
 }
 
-/** codemode 调用行：结果尚未到达时显示 `codemode`，结果行接管后在同一帧让位。 */
+/** codemode 调用行：结果尚未到达时显示 `CodeMode`，结果行接管后在同一帧让位。 */
 class CodemodeCallLine implements Component {
 	private readonly inner: Text;
 
@@ -1199,7 +1214,7 @@ function renderCodemodeCall(args: unknown, theme: RenderTheme, context: RenderCo
 /**
  * codemode 结果渲染：
  * - 执行中（收起）：一行进度标题 + 一行 `└` 显示第一个正在跑的嵌套调用
- * - 成功后收起：一行摘要 `codemode <调用汇总> [· N failed] [· $费用] [· 耗时]`，无整块底色
+ * - 成功后收起：一行摘要 `CodeMode <调用汇总> [· N failed] [· $费用] [· 耗时]`，无整块底色
  * - 失败（收起）：标题行 + 错误块（失败嵌套调用 + 错误输出）
  * - 展开：标题行在块外，块内铺开高亮脚本、全部嵌套调用与完整输出
  */
@@ -1500,7 +1515,7 @@ export default function (pi: ExtensionAPI) {
 	// 先看定制表；表外工具里，`UPSTREAM_RENDERER_TOOLS` 换壳沿用上游渲染，其余尊重
 	// 上游：任一渲染槽存在时整体让位，两者都没有才折叠。
 	pi.registerToolRenderer((toolName, next) => {
-		const custom = CUSTOM_RENDERERS[toolName] as ToolRenderers | undefined;
+		const custom = Object.hasOwn(CUSTOM_RENDERERS, toolName) ? CUSTOM_RENDERERS[toolName] : undefined;
 		if (custom) return custom;
 		const upstream = next();
 		if (!upstream?.renderCall && !upstream?.renderResult) return genericRenderers(toolName);

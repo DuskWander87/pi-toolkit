@@ -1,6 +1,6 @@
 # minimal-tools
 
-工具调用收成一行：调用行以工具注册名开头，后面接参数，结束后再补上量化字段（`grep /TODO/ · 3 matches`）。只替换渲染，不改工具的执行方式。
+工具调用收成一行：调用行以大驼峰工具名开头，后面接参数，结束后再补上量化字段（`Grep /TODO/ · 3 matches`）。只替换渲染，不改工具的执行方式。
 
 ## 预览
 
@@ -8,18 +8,18 @@
 
 ```text
 执行中
-  bash npm test
+  Bash npm test
 
 成功后收起：调用行与结果合成一行
-  bash npm test
+  Bash npm test
 
 其他工具在同一行补量化
-  read src/app.ts:10-29 · 20 lines
+  Read src/app.ts:10-29 · 20 lines
 
-  grep /TODO/ · 3 matches
+  Grep /TODO/ · 3 matches
 
 失败时保留调用行，错误输出单独成块
-  bash npm test
+  Bash npm test
   ...完整错误输出（红色）
 ```
 
@@ -29,15 +29,15 @@
 
 | 工具 | 收起后的一行 |
 |---|---|
-| `bash` | `bash <命令>` |
-| `read` | `read <path>[:range] · N lines`；图片为 `· image` |
-| `grep` | `grep /<pattern>/ · N matches` |
-| `find` | `find <pattern> · N files` |
-| `ls` | `ls <path> · N entries` |
-| `edit` | `edit <path>` + diff 块，块尾 `+2 −1`（无改动为 `no changes`） |
-| `write` | `write <path>` + 预览块，块尾 `N lines` |
-| `codemode` | `codemode <调用汇总> · <耗时>`；有失败或模型费用时追加，无嵌套调用且有输出时显示 `N lines` |
-| 其他工具 | `<工具名> <参数摘要> · N lines` |
+| `bash` | `Bash <命令>` |
+| `read` | `Read <path>[:range] · N lines`；图片为 `· image` |
+| `grep` | `Grep /<pattern>/ · N matches` |
+| `find` | `Find <pattern> · N files` |
+| `ls` | `LS <path> · N entries` |
+| `edit` | `Edit <path>` + diff 块，块尾 `+2 −1`（无改动为 `no changes`） |
+| `write` | `Write <path>` + 预览块，块尾 `N lines` |
+| `codemode` | `CodeMode <调用汇总> · <耗时>`；有失败或模型费用时追加，无嵌套调用且有输出时显示 `N lines` |
+| 其他工具 | `<大驼峰工具名> <参数摘要> · N lines` |
 
 `bash` 的量化字段就是命令本身。`edit` / `write` 的标题行与改动内容同时可见。
 
@@ -62,13 +62,13 @@
 
 `Ctrl+O` 展开后，调用行留在外面，完整输出放在一块 `toolPendingBg` 背景区域内，块内只有正文。
 
-- `bash`：`bash <命令>` + 完整输出
-- `read`：`read <path>[:range]` + 完整输出
+- `bash`：`Bash <命令>` + 完整输出
+- `read`：`Read <path>[:range]` + 完整输出
 - `grep` / `find` / `ls` / 其他工具：同样的「调用行 + 输出块」
 
 ### edit
 
-- 调用行：`edit <path>`，路径中的 home 目录缩写为 `~`
+- 调用行：`Edit <path>`，路径中的 home 目录缩写为 `~`
 - diff 块尾给增删统计：`+2 −1`；无改动时为 `no changes`
 - diff 默认最多 30 行，超出显示 `... (N more lines, ctrl+o to expand)`
 - 行号列在左侧不铺底，增删底色从 `+` / `-` 铺到行尾；代码正文按文件类型语法高亮，未知或未加载的语言回退为 `text`，`+` / `-` 取 `toolDiffAdded`·`toolDiffRemoved`，行号与省略符取 `toolDiffContext`；连续增删块按行相似度配对，叠加词级高亮
@@ -76,14 +76,14 @@
 
 ### write
 
-- 调用行：`write <path>`
+- 调用行：`Write <path>`
 - 预览默认最多 10 行，每行以 `+ ` 开头并按文件类型做语法高亮；超出显示截断提示；超宽行与 `edit` 一样折行
 - 块尾给写入行数
 
 ### codemode
 
-- 执行中：标题行显示进度与用时，如 `codemode · 1/2 calls · 0.8s`；有正在跑的嵌套调用时在下方补一行 `└ … <工具名> <参数>`，窄终端下截断为单行，整体无底色
-- 成功后收起：压成一行无底色摘要，嵌套调用按首次出现顺序合并，如 `codemode find, read × 4 · 0.2s`。部分调用失败时追加红色 `· N failed`，有 `models.*` 费用时追加 `· $费用`，无嵌套调用的纯脚本改计输出行数（无输出则只留耗时）
+- 执行中：标题行显示进度与用时，如 `CodeMode · 1/2 calls · 0.8s`；有正在跑的嵌套调用时在下方补一行 `└ … <工具名> <参数>`，窄终端下截断为单行，整体无底色
+- 成功后收起：压成一行无底色摘要，嵌套调用按首次出现顺序合并，如 `CodeMode find, read × 4 · 0.2s`。部分调用失败时追加红色 `· N failed`，有 `models.*` 费用时追加 `· $费用`，无嵌套调用的纯脚本改计输出行数（无输出则只留耗时）
 - 失败时不折叠：标题行留在块外，块内列出失败的嵌套调用与错误正文，剥去 `Script failed` 内部头部
 - 展开后：标题行留在块外，块内依次显示 JavaScript 语法高亮脚本、全部嵌套调用（含耗时、费用与失败原因）与完整输出；输出截断且正文未含路径时再补一行 `Full output` 路径
 
@@ -93,7 +93,7 @@
 
 - 上游提供 `renderCall` 或 `renderResult` 任一槽时整体让位（例如 Pi 内置的 `powershell`）；上游只提供 `renderShell`、没有调用行 / 结果行时，仍由本扩展折叠
 - `web_search` / `fetch_content` / `get_search_content` 例外：两个渲染槽都在时保留上游的调用行、进度条与结果分组，只套无底色的行级外壳，缩进由 `outputPad` 补回。收起态的行数与内容仍由上游决定，不带本扩展的量化字段
-- 两个槽都没有时套用同一套渲染：调用行取工具名 + 第一个非空字符串参数（截断到 40 字符），收起态末尾接数据行数
+- 两个槽都没有时套用同一套渲染：调用行把注册名按分隔符转为大驼峰，后面接第一个非空字符串参数（截断到 40 字符），收起态末尾接数据行数
 - 没有上游渲染槽的工具返回图片时，量化只统计文本行（可能显示 `0 lines`），图片由 Pi 独立渲染
 
 ### 思考标签
@@ -146,14 +146,14 @@ pi remove ./pi-toolkit/extensions/render/minimal-tools    # 卸载
 ## 实现原理
 
 - 通过 `pi.registerToolRenderer` 提供 `renderCall` / `renderResult`：先查定制表，再让位给上游，两者都没有时使用通用折叠
-- 排版只有三个原语：`toolHeader`（工具名 + 参数）、`summaryLine`（`调用行 · 量化`）、`renderToolResult`（块 + 调用行）；每个工具只提供自己的参数摘要与量化字段
+- 排版只有三个原语：`toolHeader`（大驼峰工具名 + 参数）、`summaryLine`（`调用行 · 量化`）、`renderToolResult`（块 + 调用行）；每个工具只提供自己的参数摘要与量化字段
 - 收起成功时 `renderCall` 返回空，`renderResult` 用同一份标题拼出单行
 - 历史回放（`pi -c` / `-r`、`/tree`、`/reload`、压缩后重建）时渲染器拿到的 `executionStarted` 与 `argsComplete` 都是 `false`：调用行让位，标题只由结果行给出；实时流程靠 `argsComplete` 区分「参数已齐、尚未开始执行」那一帧
 - diff 配色分两层：底色按 `theme.appearance` 在 `DARK_DIFF_PALETTE` 与 `LIGHT_DIFF_PALETTE` 间切换，从 `+` / `-` 铺满行尾，不盖住行号栏；正文调用 Pi 内置 `highlightCode` 按 hunk 做语法高亮，未知或未加载的语言回退为 `text`，`+` / `-` 取 `toolDiffAdded`·`toolDiffRemoved`，行号与省略符取 `toolDiffContext`
 
 ## 测试
 
-`test/render/minimal-tools.test.ts` 覆盖调用行、收起态单行、量化口径、错误块与展开，以及 diff / 预览的语法高亮、多行词级配对、截断、折行对齐与极窄宽度。调用行的工具名与参数、图片回退、缺失参数、隐藏思考标签、搜索类工具的换壳以及 `codemode` 的执行中进度、定时器清理、收起汇总、失败与展开态各有用例。运行方式见[根 README](../../../README.md#测试)。
+`test/render/minimal-tools.test.ts` 覆盖调用行、收起态单行、量化口径、错误块与展开，以及 diff / 预览的语法高亮、多行词级配对、截断、折行对齐与极窄宽度。工具名大驼峰转换与参数、图片回退、缺失参数、隐藏思考标签、搜索类工具的换壳以及 `codemode` 的执行中进度、定时器清理、收起汇总、失败与展开态各有用例。运行方式见[根 README](../../../README.md#测试)。
 
 ---
 
