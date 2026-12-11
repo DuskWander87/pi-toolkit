@@ -34,22 +34,25 @@ const theme = {
 type Resolver = (name: string, next: () => unknown) => any;
 let resolver: Resolver | undefined;
 let hiddenThinkingLabel: string | undefined;
+const eventHandlers = new Map<string, (...args: any[]) => unknown>();
 
 extend({
 	registerToolRenderer(r: Resolver) {
 		resolver = r;
 	},
 	on(event: string, handler: (...args: any[]) => void) {
-		assert.equal(event, "session_start");
-		handler(
-			{},
-			{
-				ui: {
-					setHiddenThinkingLabel: (v: string) => (hiddenThinkingLabel = v),
-					theme: { getFgAnsi: () => "\x1b[38;2;153;153;153m" },
+		eventHandlers.set(event, handler);
+		if (event === "session_start") {
+			handler(
+				{},
+				{
+					ui: {
+						setHiddenThinkingLabel: (v: string) => (hiddenThinkingLabel = v),
+						theme: { getFgAnsi: () => "\x1b[38;2;153;153;153m" },
+					},
 				},
-			},
-		);
+			);
+		}
 	},
 } as any);
 
@@ -995,6 +998,399 @@ check("运行中不并块且不铺底", () => {
 	assert.equal(usedColors.size, 0, [...usedColors].join(","));
 });
 
+// ---------------------------------------------------------------- 17b. codemode 紧凑渲染
+check("codemode 定制渲染优先于上游，调用前与非法参数各按口径显示", () => {
+	const r = renderers("codemode", UPSTREAM);
+	assert.notEqual(r, UPSTREAM);
+	assert.equal(r.renderShell, "self");
+
+	const pending = ctx({ isPartial: true, durationMs: undefined, executionStarted: false });
+	assert.equal(dedent(text(r.renderCall({ code: "return 42" }, theme, pending))), "codemode");
+
+	const invalid = ctx({ isPartial: true, durationMs: undefined, executionStarted: false });
+	assert.equal(dedent(text(r.renderCall({ code: 123 }, theme, invalid))), "codemode [invalid arg]");
+
+	// 成功收起后调用行让位给结果行。
+	assert.equal(text(r.renderCall({ code: "return 42" }, theme, ctx())), "");
+});
+
+check("codemode 执行中：顶部进度行 + └ 正在执行的嵌套调用，调用行自动让位不重复标题", () => {
+	const r = renderers("codemode");
+	const state: Record<string, unknown> = { startedAt: Date.now() - 800 };
+	const runningCtx = ctx({
+		isPartial: true,
+		durationMs: undefined,
+		state,
+		args: { code: 'await tools.read({ path: "src/b.ts" })' },
+	});
+	const details = {
+		calls: [
+			{ id: "c/1", name: "find", args: '{"pattern":"*.ts"}', status: "ok", durationMs: 18 },
+			{ id: "c/2", name: "read", args: '{"path":"src/b.ts"}', status: "running" },
+		],
+	};
+
+	// 模拟 ToolExecutionComponent 同一轮 updateDisplay：先 renderCall，再 renderResult，然后渲染。
+	const callComp = r.renderCall(runningCtx.args, theme, runningCtx);
+	const resultComp = r.renderResult({ content: [], details }, { expanded: false, isPartial: true }, theme, runningCtx);
+	assert.deepEqual(callComp.render(80), [], "结果行已接管标题，调用行不再重复渲染");
+	const lines = resultComp.render(80).map((line: string) => line.trim());
+	assert.equal(lines.length, 2, JSON.stringify(lines));
+	assert.match(lines[0]!, /^codemode · 1\/2 calls · \d+\.\ds$/);
+	assert.equal(lines[1], '└ … read {"path":"src/b.ts"}');
+
+	// 没有运行中的嵌套调用时不显示 └ 子行。
+	const noRunning = r
+		.renderResult(
+			{ content: [], details: { calls: [{ id: "c/1", name: "find", args: "", status: "ok", durationMs: 10 }] } },
+			{ expanded: false, isPartial: true },
+			theme,
+			runningCtx,
+		)
+		.render(80);
+	assert.equal(noRunning.length, 1, JSON.stringify(noRunning));
+
+	// 窄宽度下超长参数子行截断为单行且不超宽。
+	const narrow = r
+		.renderResult(
+			{
+				content: [],
+				details: {
+					calls: [{ id: "c/1", name: "read", args: `{"path":"${"a/".repeat(40)}file.ts"}`, status: "running" }],
+				},
+			},
+			{ expanded: false, isPartial: true },
+			theme,
+			runningCtx,
+		)
+		.render(36);
+	assert.equal(narrow.length, 2, JSON.stringify(narrow));
+	for (const line of narrow) assert.ok(visibleWidth(line) <= 36, `${visibleWidth(line)}: ${JSON.stringify(line)}`);
+	assert.ok(stripTerminalSequences(narrow[1]!).endsWith("…"), JSON.stringify(narrow[1]));
+
+	// 结束后清掉行内计时器，避免挂住事件循环。
+	r.renderResult({ content: [], details: { calls: [] } }, { expanded: false, isPartial: false }, theme, {
+		...runningCtx,
+		isPartial: false,
+	});
+	assert.equal(state.interval, undefined);
+});
+
+check("codemode 收起态：合并嵌套调用、展示费用/失败/回放耗时与纯脚本行数", () => {
+	const r = renderers("codemode");
+
+	// 1. 按首次出现顺序合并，数量 > 1 写 × N，不铺背景色。
+	usedColors.clear();
+	const grouped = dedent(
+		text(
+			r.renderResult(
+				{
+					content: [{ type: "text", text: "Script completed\nWall time 0.2 seconds\nOutput:\n" }, { type: "text", text: "done" }],
+					details: {
+						calls: [
+							{ id: "c/1", name: "find", args: "", status: "ok", durationMs: 10 },
+							{ id: "c/2", name: "read", args: "", status: "ok", durationMs: 4 },
+							{ id: "c/3", name: "read", args: "", status: "ok", durationMs: 5 },
+							{ id: "c/4", name: "read", args: "", status: "ok", durationMs: 3 },
+							{ id: "c/5", name: "read", args: "", status: "ok", durationMs: 4 },
+						],
+					},
+				},
+				{ expanded: false, isPartial: false },
+				theme,
+				ctx({ durationMs: 200 }),
+			),
+		),
+	);
+	assert.equal(grouped, "codemode find, read × 4 · 0.2s");
+	assert.equal(usedColors.has("bg:toolPendingBg"), false);
+
+	// 2. 含模型调用费用与部分失败（失败段用 error 色）。
+	const taggedTheme = {
+		...theme,
+		fg: (name: string, value: string) => (name === "error" ? `<err>${value}</err>` : value),
+	};
+	const costAndFail = dedent(
+		text(
+			r.renderResult(
+				{
+					content: [{ type: "text", text: "Script completed\nWall time 0.5 seconds\nOutput:\n" }],
+					details: {
+						calls: [
+							{ id: "c/1", name: "read", args: "", status: "error", error: "ENOENT" },
+							{ id: "c/2", name: "models.classify", args: "", status: "ok", cost: 0.002 },
+							{ id: "c/3", name: "models.classify", args: "", status: "ok", cost: 0.002 },
+						],
+					},
+				},
+				{ expanded: false, isPartial: false },
+				taggedTheme,
+				ctx({ durationMs: 500 }),
+			),
+		),
+	);
+	assert.equal(costAndFail, "codemode read, models.classify × 2<err> · 1 failed</err> · $0.0040 · 0.5s");
+
+	// 3. 无嵌套调用的纯脚本：有输出计行数，无输出只留耗时；历史回放无 durationMs 时从 Wall time 回退。
+	const pure = dedent(
+		text(
+			r.renderResult(
+				{
+					content: [
+						{ type: "text", text: "Script completed\nWall time 0.3 seconds\nOutput:\n" },
+						{ type: "text", text: "line 1\nline 2\nline 3\n" },
+					],
+					details: { calls: [] },
+				},
+				{ expanded: false, isPartial: false },
+				theme,
+				ctx({ durationMs: undefined, executionStarted: false, argsComplete: false }),
+			),
+		),
+	);
+	assert.equal(pure, "codemode · 3 lines · 0.3s");
+
+	const emptyOut = dedent(
+		text(
+			r.renderResult(
+				{
+					content: [{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\n" }],
+					details: { calls: [] },
+				},
+				{ expanded: false, isPartial: false },
+				theme,
+				ctx({ durationMs: 100 }),
+			),
+		),
+	);
+	assert.equal(emptyOut, "codemode · 0.1s");
+});
+
+check("codemode 失败时不折叠：标题 + 失败调用与错误输出进块", () => {
+	const r = renderers("codemode");
+	usedColors.clear();
+	const out = dedent(
+		text(
+			r.renderResult(
+				{
+					content: [
+						{ type: "text", text: "Script failed\nWall time 0.2 seconds\nOutput:\n" },
+						{ type: "text", text: "Script error:\nENOENT: missing.ts" },
+					],
+					details: {
+						calls: [
+							{ id: "c/1", name: "find", args: '{"pattern":"*.ts"}', status: "ok", durationMs: 12 },
+							{
+								id: "c/2",
+								name: "read",
+								args: '{"path":"missing.ts"}',
+								status: "error",
+								durationMs: 4,
+								error: "ENOENT: no such file",
+							},
+						],
+					},
+				},
+				{ expanded: false, isPartial: false },
+				theme,
+				ctx({ isError: true, durationMs: 200 }),
+			),
+		),
+	);
+	assert.ok(usedColors.has("bg:toolPendingBg"));
+	assert.ok(usedColors.has("fg:error"));
+	const lines = out.split("\n");
+	assert.equal(lines[0], "codemode find, read · 1 failed · 0.2s");
+	assert.ok(out.includes('✗ read {"path":"missing.ts"}'), out);
+	assert.ok(out.includes("ENOENT: no such file"), out);
+	assert.ok(out.includes("Script error:"), out);
+	assert.equal(out.includes("Script failed"), false, "应剥去内部 Script failed 头");
+});
+
+check("codemode 展开态：标题在块外，块内显示脚本、全部调用与输出；执行中展开不重复 └ 子行", () => {
+	const r = renderers("codemode");
+	usedColors.clear();
+	const expanded = dedent(
+		text(
+			r.renderResult(
+				{
+					content: [
+						{ type: "text", text: "Script completed\nWall time 0.4 seconds\nOutput:\n" },
+						{ type: "text", text: "result body" },
+					],
+					details: {
+						calls: [
+							{ id: "c/1", name: "find", args: '{"pattern":"*.ts"}', status: "ok", durationMs: 18 },
+							{ id: "c/2", name: "models.classify", args: "gpt-mini", status: "ok", durationMs: 120, cost: 0.002 },
+							{ id: "c/3", name: "models.classify", args: "gpt-mini", status: "ok", durationMs: 110, cost: 0.003 },
+						],
+						fullOutputPath: "/tmp/full-output.txt",
+					},
+				},
+				{ expanded: true, isPartial: false },
+				theme,
+				ctx({ expanded: true, durationMs: 400, args: { code: "const x = 1;\nreturn x;" } }),
+			),
+		),
+	);
+	assert.ok(usedColors.has("bg:toolPendingBg"));
+	assert.equal(expanded.split("\n")[0], "codemode find, models.classify × 2 · $0.0050 · 0.4s");
+	assert.ok(expanded.includes("const x = 1;"), expanded);
+	assert.ok(expanded.includes('✓ find {"pattern":"*.ts"} 18ms'), expanded);
+	assert.ok(expanded.includes("Model calls: $0.0050"), expanded);
+	assert.ok(expanded.includes("result body"), expanded);
+	assert.ok(expanded.includes("Full output: /tmp/full-output.txt"), expanded);
+	assert.equal(expanded.includes("Script completed"), false, "应剥去内部 Script completed 头");
+
+	// 执行中展开：脚本与实时调用进块，不再输出 └ 子行。
+	const runExpState: Record<string, unknown> = { startedAt: Date.now() - 300 };
+	const runExpCtx = ctx({
+		expanded: true,
+		isPartial: true,
+		durationMs: undefined,
+		args: { code: 'await tools.read({ path: "a.ts" })' },
+		state: runExpState,
+	});
+	const runningExpanded = dedent(
+		text(
+			r.renderResult(
+				{
+					content: [],
+					details: {
+						calls: [{ id: "c/1", name: "read", args: '{"path":"a.ts"}', status: "running" }],
+					},
+				},
+				{ expanded: true, isPartial: true },
+				theme,
+				runExpCtx,
+			),
+		),
+	);
+	assert.equal(runningExpanded.includes("└"), false, runningExpanded);
+	assert.ok(runningExpanded.includes('await tools.read({ path: "a.ts" })'), runningExpanded);
+	assert.ok(runningExpanded.includes('… read {"path":"a.ts"}'), runningExpanded);
+	// 结束后清掉行内计时器。
+	r.renderResult({ content: [], details: { calls: [] } }, { expanded: true, isPartial: false }, theme, {
+		...runExpCtx,
+		isPartial: false,
+	});
+	assert.equal(runExpState.interval, undefined);
+});
+
+check("codemode 展开截断输出正文已含路径时不重复追加 Full output", () => {
+	const r = renderers("codemode");
+	const fullPath = "/tmp/pi-codemode-full.txt";
+	const expanded = dedent(
+		text(
+			r.renderResult(
+				{
+					content: [
+						{ type: "text", text: "Script completed\nWall time 0.4 seconds\nOutput:\n" },
+						{ type: "text", text: `partial...\n\n[Full output: ${fullPath} (read with offset/limit)]` },
+					],
+					details: { calls: [], fullOutputPath: fullPath },
+				},
+				{ expanded: true, isPartial: false },
+				theme,
+				ctx({ expanded: true, durationMs: 400 }),
+			),
+		),
+	);
+	const occurrences = expanded.split(fullPath).length - 1;
+	assert.equal(occurrences, 1, expanded);
+});
+
+check("codemode 生命周期事件清理运行中的定时器（tool_execution_end / 会话切换）", () => {
+	const r = renderers("codemode");
+	const startTimer = (toolCallId: string) => {
+		const state: Record<string, unknown> = { startedAt: Date.now() - 100 };
+		const c = ctx({ isPartial: true, durationMs: undefined, toolCallId, state });
+		r.renderResult({ content: [], details: { calls: [] } }, { expanded: false, isPartial: true }, theme, c);
+		assert.notEqual(state.interval, undefined, "应启动运行中定时器");
+		return state;
+	};
+
+	// tool_execution_end 只清理对应 toolCallId 的定时器（如被重建卸载的旧组件）。
+	const s1 = startTimer("cm-end-1");
+	const s2 = startTimer("cm-end-2");
+	eventHandlers.get("tool_execution_end")?.({ toolCallId: "cm-end-1" });
+	assert.equal(s1.interval, undefined, "对应 toolCallId 的定时器应被清理");
+	assert.notEqual(s2.interval, undefined, "其他仍在跑的调用不受影响");
+
+	// 会话切换 / 结束事件统一清理剩余定时器。
+	eventHandlers.get("session_before_switch")?.({});
+	assert.equal(s2.interval, undefined, "session_before_switch 应清理剩余定时器");
+
+	const s3 = startTimer("cm-end-3");
+	eventHandlers.get("agent_end")?.({});
+	assert.equal(s3.interval, undefined, "agent_end 应清理剩余定时器");
+});
+
+check("codemode 边界输入：畸形 Wall time、NaN 费用与含换行的嵌套工具名不破坏渲染", () => {
+	const r = renderers("codemode");
+
+	// 1. 畸形 Wall time 与 NaN 费用：不产生 NaN，有效费用不丢失。
+	const summary = dedent(
+		text(
+			r.renderResult(
+				{
+					content: [{ type: "text", text: "Script completed\nWall time ... seconds\nOutput:\n" }],
+					details: {
+						calls: [
+							{ id: "c/1", name: "models.classify", args: "", status: "ok", durationMs: Number.NaN, cost: Number.NaN },
+							{ id: "c/2", name: "models.classify", args: "", status: "ok", durationMs: 12, cost: 0.01 },
+						],
+					},
+				},
+				{ expanded: false, isPartial: false },
+				theme,
+				ctx({ durationMs: undefined, executionStarted: false, argsComplete: false }),
+			),
+		),
+	);
+	assert.equal(summary.includes("NaN"), false, summary);
+	assert.ok(summary.includes("$0.01"), summary);
+
+	// 2. 运行中子行工具名含换行时仍压成单行。
+	const runningState: Record<string, unknown> = { startedAt: Date.now() - 100 };
+	const runningCtx = ctx({ isPartial: true, durationMs: undefined, state: runningState });
+	const lines = r
+		.renderResult(
+			{
+				content: [],
+				details: { calls: [{ id: "c/1", name: "bad\ntool", args: '{"a":1}', status: "running" }] },
+			},
+			{ expanded: false, isPartial: true },
+			theme,
+			runningCtx,
+		)
+		.render(80);
+	assert.equal(lines.length, 2, JSON.stringify(lines));
+	assert.equal(lines[1]!.includes("\n"), false, JSON.stringify(lines[1]));
+	eventHandlers.get("agent_end")?.({});
+
+	// 3. renderResult 抛异常时不提前隐藏调用行（yieldToResult 在成功构建后再置位）。
+	const failState: Record<string, unknown> = {};
+	const failCtx = ctx({ isPartial: true, durationMs: undefined, state: failState });
+	const callComp = r.renderCall({ code: "return 1" }, theme, failCtx);
+	assert.throws(() =>
+		r.renderResult(
+			{
+				content: [],
+				details: {
+					get calls(): never {
+						throw new Error("boom");
+					},
+				},
+			} as any,
+			{ expanded: false, isPartial: false },
+			theme,
+			failCtx,
+		),
+	);
+	assert.equal(dedent(text(callComp)), "codemode", "renderResult 异常回退时调用行标题应保持可见");
+});
+
 // ---------------------------------------------------------------- 18. 语法高亮（依赖 Pi 真实主题，置于末尾以免影响上方 mock 用例）
 check("edit 与 write 按文件后缀做语法高亮并叠加 diff 底色，未知后缀回退 text", () => {
 	initTheme("dark");
@@ -1144,6 +1540,42 @@ check("多 hunk diff 跨省略分隔符高亮时不串扰词法状态", () => {
 	const hunk2 = lines.find((line: string) => stripTerminalSequences(line).includes("export function ok"))!;
 	const fgColors = new Set([...hunk2.matchAll(/\x1b\[38;2;\d+;\d+;\d+m/g)].map((m) => m[0]));
 	assert.ok(fgColors.size >= 3, `后一 hunk 应保持多种语法色而非整行注释灰：${JSON.stringify([...fgColors])}`);
+});
+
+check("codemode 展开脚本走 JavaScript 语法高亮，且同源码同主题下复用缓存", () => {
+	initTheme("dark");
+	const r = renderers("codemode");
+	const state: Record<string, unknown> = {};
+	const darkTheme = { ...theme, name: "dark", appearance: "dark", getFgAnsi: () => "\x1b[38;2;198;120;221m" };
+	const lightTheme = { ...theme, name: "light", appearance: "light", getFgAnsi: () => "\x1b[38;2;166;38;164m" };
+	const script = 'const answer = "ok"; return answer;';
+	const renderOnce = (t: any, code = script) =>
+		r
+			.renderResult(
+				{ content: [{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\n" }], details: { calls: [] } },
+				{ expanded: true, isPartial: false },
+				t,
+				ctx({ expanded: true, state, args: { code } }),
+			)
+			.render(80);
+
+	const lines = renderOnce(darkTheme);
+	const codeLine = lines.find((line: string) => stripTerminalSequences(line).includes('const answer = "ok"'))!;
+	assert.ok(codeLine, JSON.stringify(lines));
+	const fgColors = new Set([...codeLine.matchAll(/\x1b\[38;2;\d+;\d+;\d+m/g)].map((m) => m[0]));
+	assert.ok(fgColors.size >= 2, `展开脚本应包含多种语法色：${JSON.stringify([...fgColors])}`);
+
+	// 同脚本、同主题第二次渲染应复用缓存对象；切换主题或脚本时缓存失效更新。
+	const firstCache = state.scriptHighlight;
+	assert.ok(firstCache, "应缓存脚本语法高亮结果");
+	renderOnce(darkTheme);
+	assert.equal(state.scriptHighlight, firstCache, "同脚本同主题下应复用同一缓存对象");
+
+	renderOnce(lightTheme);
+	assert.notEqual(state.scriptHighlight, firstCache, "切换主题后应刷新高亮缓存");
+	const lightCache = state.scriptHighlight;
+	renderOnce(lightTheme, "const other = 2;");
+	assert.notEqual(state.scriptHighlight, lightCache, "脚本变更后应刷新高亮缓存");
 });
 
 check("system 主题下 dim 样式在行首与折行切片中正确保留并收口", () => {

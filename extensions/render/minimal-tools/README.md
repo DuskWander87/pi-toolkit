@@ -36,6 +36,7 @@
 | `ls` | `ls <path> · N entries` |
 | `edit` | `edit <path>` + diff 块，块尾 `+2 −1`（无改动为 `no changes`） |
 | `write` | `write <path>` + 预览块，块尾 `N lines` |
+| `codemode` | `codemode <调用汇总> · <耗时>`；有失败或模型费用时追加，无嵌套调用且有输出时显示 `N lines` |
 | 其他工具 | `<工具名> <参数摘要> · N lines` |
 
 `bash` 的量化字段就是命令本身。`edit` / `write` 的标题行与改动内容同时可见。
@@ -79,6 +80,13 @@
 - 预览默认最多 10 行，每行以 `+ ` 开头并按文件类型做语法高亮；超出显示截断提示；超宽行与 `edit` 一样折行
 - 块尾给写入行数
 
+### codemode
+
+- 执行中：标题行显示进度与用时，如 `codemode · 1/2 calls · 0.8s`；有正在跑的嵌套调用时在下方补一行 `└ … <工具名> <参数>`，窄终端下截断为单行，整体无底色
+- 成功后收起：压成一行无底色摘要，嵌套调用按首次出现顺序合并，如 `codemode find, read × 4 · 0.2s`。部分调用失败时追加红色 `· N failed`，有 `models.*` 费用时追加 `· $费用`，无嵌套调用的纯脚本改计输出行数（无输出则只留耗时）
+- 失败时不折叠：标题行留在块外，块内列出失败的嵌套调用与错误正文，剥去 `Script failed` 内部头部
+- 展开后：标题行留在块外，块内依次显示 JavaScript 语法高亮脚本、全部嵌套调用（含耗时、费用与失败原因）与完整输出；输出截断且正文未含路径时再补一行 `Full output` 路径
+
 ### 其他工具
 
 未单独适配的工具尊重上游渲染：
@@ -113,13 +121,14 @@ pi remove ./pi-toolkit/extensions/render/minimal-tools    # 卸载
 - 单独安装即可工作
 - 与 `message-marks` 一起装时，工具行对齐到 2 列标记栏，首行带状态圆点；本扩展按 `outputPad` 补的缩进被标记栏吸收，`outputPad` 只剩影响换行宽度
 - 与 `tool-run-groups` 一起装时，本扩展渲染出的工具行会被折叠进摘要；展开后仍是同样的内容
-- 与 `run-clock` 一起装时，整段请求的耗时与生成量显示在输入框上方，工具行不重复报耗时
+- 与 `run-clock` 一起装时，整段请求的耗时与生成量显示在输入框上方；其余工具行不重复报耗时，只有 `codemode` 保留脚本自身耗时
 
 ## 限制
 
 ### 依赖
 
-- Pi 的渲染与高亮 API：`registerToolRenderer`、`ToolRenderers`、`context.outputPad`、`getLanguageFromPath`、`highlightCode`。结构变化时需要同步调整
+- Pi 的渲染与高亮 API：`registerToolRenderer`、`ToolRenderers`、`CodemodeToolDetails`、`context.outputPad`、`context.durationMs`、`getLanguageFromPath`、`highlightCode`。结构变化时需要同步调整
+- `codemode` 结果头部约定：展示输出前会剥离 Pi 写入首块的 `Script completed / failed` + `Wall time` 头部，并在历史回放缺少 `durationMs` 时从中取回耗时；上游改动该格式时，头部会原样露出且回放不再带耗时
 - 搜索类工具名硬编码在 `UPSTREAM_RENDERER_TOOLS`：`pi-web-access` 改名（含它的 `toolNames` 配置）后换壳静默失效，这些工具行会重新出现整块底色，渲染内容本身不受影响
 - 搜索类工具的错误底色由上游决定：`pi-web-access` 的结果渲染只看 `details.error`，不看 `isError`，工具抛异常这类错误会渲染成正常状态行。本扩展不另铺底色：上游多数错误分支自带 `toolErrorBg` 块，再套一层会让一行出现两段底色
 
@@ -144,7 +153,7 @@ pi remove ./pi-toolkit/extensions/render/minimal-tools    # 卸载
 
 ## 测试
 
-`test/render/minimal-tools.test.ts` 覆盖调用行、收起态单行、量化口径、错误块与展开，以及 diff / 预览的语法高亮、多行词级配对、截断、折行对齐与极窄宽度。调用行的工具名与参数、图片回退、缺失参数、隐藏思考标签与搜索类工具的换壳各有用例。运行方式见[根 README](../../../README.md#测试)。
+`test/render/minimal-tools.test.ts` 覆盖调用行、收起态单行、量化口径、错误块与展开，以及 diff / 预览的语法高亮、多行词级配对、截断、折行对齐与极窄宽度。调用行的工具名与参数、图片回退、缺失参数、隐藏思考标签、搜索类工具的换壳以及 `codemode` 的执行中进度、定时器清理、收起汇总、失败与展开态各有用例。运行方式见[根 README](../../../README.md#测试)。
 
 ---
 

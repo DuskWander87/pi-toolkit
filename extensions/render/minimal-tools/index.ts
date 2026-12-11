@@ -8,10 +8,12 @@
  * 展开（Ctrl+O）或出错时显示完整内容。
  */
 
-import type { ExtensionAPI, ToolRenderers, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
+import type { CodemodeToolDetails, ExtensionAPI, ToolRenderers, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
 import { formatReadLineRange, getLanguageFromPath, highlightCode } from "@earendil-works/pi-coding-agent";
 import {
 	Box,
+	Container,
+	Spacer,
 	stripTerminalSequences,
 	type Color,
 	type Component,
@@ -949,6 +951,352 @@ function renderWriteResult(
 }
 
 // ============================================================================
+// codemode 紧凑渲染
+// ============================================================================
+
+type CodemodeNestedCall = CodemodeToolDetails["calls"][number];
+
+interface CodemodeRenderState {
+	startedAt?: number;
+	endedAt?: number;
+	interval?: ReturnType<typeof setInterval>;
+	toolCallId?: string;
+	/** 本轮 `updateDisplay` 中结果行已接管标题时为 true，调用行据此让位避免双标题。 */
+	yieldToResult?: boolean;
+	/** 展开态脚本语法高亮缓存：源码与主题未变时复用，避免每秒计时与进度更新重复高亮。 */
+	scriptHighlight?: { code: string; themeKey: string; text: string };
+}
+
+/** 运行中的 codemode 定时器：正常结束后移除，组件卸载或会话结束时由事件统一清理。 */
+const activeCodemodeTimers = new Set<CodemodeRenderState>();
+
+function stopCodemodeTimer(state: CodemodeRenderState): void {
+	if (state.interval !== undefined) {
+		clearInterval(state.interval);
+		state.interval = undefined;
+	}
+	activeCodemodeTimers.delete(state);
+}
+
+function stopCodemodeTimersFor(toolCallId: unknown): void {
+	if (typeof toolCallId !== "string") return;
+	for (const state of activeCodemodeTimers) {
+		if (state.toolCallId === toolCallId) stopCodemodeTimer(state);
+	}
+}
+
+function clearCodemodeTimers(): void {
+	for (const state of activeCodemodeTimers) stopCodemodeTimer(state);
+}
+
+/** Pi 的 codemode 结果首块固定带该头部，展示前剥离，历史回放也从中取回耗时。 */
+const CODEMODE_SCRIPT_HEADER = /^Script (?:completed|failed)\nWall time (\d+(?:\.\d+)?) seconds\nOutput:\n$/;
+
+/** 单行截断组件：运行中的 `└` 子行始终占 1 行，窄终端下截断而不折行。 */
+class SingleLine implements Component {
+	constructor(
+		private readonly content: string,
+		private readonly pad: number,
+	) {}
+
+	render(width: number): readonly string[] {
+		return [truncateToWidth(" ".repeat(this.pad) + this.content, width, "…")];
+	}
+
+	invalidate(): void {}
+}
+
+/** codemode 调用行：结果尚未到达时显示 `codemode`，结果行接管后在同一帧让位。 */
+class CodemodeCallLine implements Component {
+	private readonly inner: Text;
+
+	constructor(
+		private readonly state: CodemodeRenderState,
+		text: string,
+		pad: number,
+	) {
+		this.inner = new Text(text, pad, 0);
+	}
+
+	render(width: number): readonly string[] {
+		if (this.state.yieldToResult) return [];
+		return this.inner.render(width);
+	}
+
+	invalidate(): void {
+		this.inner.invalidate();
+	}
+}
+
+function formatDuration(ms: number): string {
+	const seconds = ms / 1000;
+	if (seconds < 60) return `${seconds.toFixed(1)}s`;
+	const total = Math.floor(seconds);
+	const minutes = Math.floor(total / 60);
+	const remainder = total % 60;
+	if (minutes < 60) return `${minutes}m ${remainder}s`;
+	return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${remainder}s`;
+}
+
+function formatCallDuration(ms: number): string {
+	return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+function formatCost(cost: number): string {
+	return `$${cost >= 0.01 ? cost.toFixed(2) : cost.toPrecision(2)}`;
+}
+
+/** 按首次出现顺序合并嵌套调用，重复项记为 `name × N`（如 `find, read × 4`）。 */
+function summarizeCodemodeCalls(calls: readonly CodemodeNestedCall[]): string {
+	const counts = new Map<string, number>();
+	for (const call of calls) counts.set(call.name, (counts.get(call.name) ?? 0) + 1);
+	return [...counts].map(([name, count]) => (count > 1 ? `${name} × ${count}` : name)).join(", ");
+}
+
+/** 剥离 Pi 的 `Script completed / Wall time` 头部并清洗正文，同时返回头部记录的耗时（毫秒）。 */
+function extractCodemodeOutput(result: { content: Array<{ type: string; text?: string }> }): {
+	output: string;
+	wallTimeMs?: number;
+} {
+	const content = Array.isArray(result.content) ? result.content : [];
+	const [first, ...rest] = content;
+	const match = first?.type === "text" && typeof first.text === "string" ? CODEMODE_SCRIPT_HEADER.exec(first.text) : null;
+	const blocks = match ? rest : content;
+	const output = blocks
+		.filter((part) => part.type === "text" && typeof part.text === "string")
+		.map((part) => cleanToolOutput(part.text!))
+		.join("\n")
+		.trim();
+	const seconds = match ? Number(match[1]) : Number.NaN;
+	return {
+		output,
+		wallTimeMs: Number.isFinite(seconds) ? Math.round(seconds * 1000) : undefined,
+	};
+}
+
+/** 运行中每秒触发重绘，结束或出错时清掉定时器；最终耗时优先用 Pi 记录的 durationMs。 */
+function codemodeTimerMs(
+	context: RenderContext,
+	isPartial: boolean,
+	wallTimeMs: number | undefined,
+): number | undefined {
+	const state = context.state as CodemodeRenderState;
+	if (isPartial && !context.isError) {
+		if (state.startedAt !== undefined && !state.interval) {
+			state.toolCallId = context.toolCallId;
+			state.interval = setInterval(() => context.invalidate(), 1000);
+			state.interval.unref?.();
+			activeCodemodeTimers.add(state);
+		}
+		return state.startedAt !== undefined ? Math.max(0, Date.now() - state.startedAt) : undefined;
+	}
+	if (state.startedAt !== undefined) state.endedAt ??= Date.now();
+	stopCodemodeTimer(state);
+	if (typeof context.durationMs === "number" && Number.isFinite(context.durationMs)) return context.durationMs;
+	if (wallTimeMs !== undefined && Number.isFinite(wallTimeMs)) return wallTimeMs;
+	return state.startedAt !== undefined ? Math.max(0, (state.endedAt ?? Date.now()) - state.startedAt) : undefined;
+}
+
+function codemodeStatusIcon(status: CodemodeNestedCall["status"], theme: RenderTheme): string {
+	switch (status) {
+		case "running":
+			return theme.fg("warning", "…");
+		case "ok":
+			return theme.fg("success", "✓");
+		case "error":
+			return theme.fg("error", "✗");
+		case "cancelled":
+			return theme.fg("muted", "⊘");
+	}
+}
+
+function formatCodemodeCall(call: CodemodeNestedCall, theme: RenderTheme, showError: boolean): string {
+	const parts = [`${codemodeStatusIcon(call.status, theme)} ${theme.fg("toolTitle", call.name)}`];
+	if (call.args) parts.push(theme.fg("muted", call.args));
+	if (typeof call.durationMs === "number" && Number.isFinite(call.durationMs)) {
+		parts.push(theme.fg("dim", formatCallDuration(Math.max(0, call.durationMs))));
+	}
+	if (typeof call.cost === "number" && Number.isFinite(call.cost) && call.cost > 0) {
+		parts.push(theme.fg("dim", formatCost(call.cost)));
+	}
+	let line = parts.join(" ");
+	if (showError && call.error) {
+		for (const errLine of cleanToolOutput(call.error).split("\n")) {
+			line += `\n${theme.fg("error", `    ${errLine}`)}`;
+		}
+	}
+	return line;
+}
+
+function codemodeHeaderText(
+	theme: RenderTheme,
+	calls: readonly CodemodeNestedCall[],
+	options: { isPartial: boolean; isError: boolean; outputLines: number; durationMs?: number },
+): string {
+	if (options.isPartial) {
+		const head = toolHeader(theme, "codemode", "");
+		const parts: string[] = [];
+		if (calls.length > 0) {
+			const done = calls.filter((call) => call.status !== "running").length;
+			parts.push(`${done}/${calls.length} ${calls.length === 1 ? "call" : "calls"}`);
+		}
+		if (options.durationMs !== undefined && Number.isFinite(options.durationMs)) {
+			parts.push(formatDuration(Math.max(0, options.durationMs)));
+		}
+		return parts.length > 0 ? `${head}${theme.fg("dim", ` · ${parts.join(" · ")}`)}` : head;
+	}
+
+	const head = toolHeader(theme, "codemode", summarizeCodemodeCalls(calls));
+	const segments: string[] = [];
+	if (calls.length === 0 && !options.isError && options.outputLines > 0) {
+		segments.push(theme.fg("dim", ` · ${plural(options.outputLines, "line")}`));
+	}
+	const failed = calls.filter((call) => call.status === "error").length;
+	if (failed > 0) segments.push(theme.fg("error", ` · ${failed} failed`));
+	const totalCost = calls.reduce(
+		(sum, call) => sum + (typeof call.cost === "number" && Number.isFinite(call.cost) && call.cost > 0 ? call.cost : 0),
+		0,
+	);
+	if (totalCost > 0) segments.push(theme.fg("dim", ` · ${formatCost(totalCost)}`));
+	if (options.durationMs !== undefined && Number.isFinite(options.durationMs)) {
+		segments.push(theme.fg("dim", ` · ${formatDuration(Math.max(0, options.durationMs))}`));
+	}
+	return `${head}${segments.join("")}`;
+}
+
+function highlightCodemodeScript(state: CodemodeRenderState, code: string, theme: RenderTheme): string {
+	const themeKey = `${theme.name ?? ""}\0${theme.appearance}\0${theme.getFgAnsi?.("syntaxKeyword") ?? ""}`;
+	if (state.scriptHighlight?.code === code && state.scriptHighlight.themeKey === themeKey) {
+		return state.scriptHighlight.text;
+	}
+	const highlighted = highlightLines(code.split("\n"), "javascript");
+	if (!highlighted) return code;
+	const text = highlighted.join("\n");
+	state.scriptHighlight = { code, themeKey, text };
+	return text;
+}
+
+function appendSection(box: Box, component: Component): void {
+	if (box.children.length > 0) box.addChild(new Spacer(1));
+	box.addChild(component);
+}
+
+function renderCodemodeCall(args: unknown, theme: RenderTheme, context: RenderContext): Component {
+	const state = context.state as CodemodeRenderState;
+	state.yieldToResult = false;
+	if (context.executionStarted && state.startedAt === undefined) {
+		state.startedAt = Date.now();
+		state.endedAt = undefined;
+	}
+	if (!callVisible(context)) return new Text("", context.outputPad, 0);
+	const rawCode = (args as Record<string, unknown> | undefined)?.code;
+	const invalid = rawCode !== undefined && rawCode !== null && typeof rawCode !== "string";
+	const head = toolHeader(theme, "codemode", "");
+	const line = invalid ? `${head} ${theme.fg("error", "[invalid arg]")}` : head;
+	return new CodemodeCallLine(state, line, context.outputPad);
+}
+
+/**
+ * codemode 结果渲染：
+ * - 执行中（收起）：一行进度标题 + 一行 `└` 显示第一个正在跑的嵌套调用
+ * - 成功后收起：一行摘要 `codemode <调用汇总> [· N failed] [· $费用] [· 耗时]`，无整块底色
+ * - 失败（收起）：标题行 + 错误块（失败嵌套调用 + 错误输出）
+ * - 展开：标题行在块外，块内铺开高亮脚本、全部嵌套调用与完整输出
+ */
+function renderCodemodeResult(
+	result: { content: Array<{ type: string; text?: string }>; details?: CodemodeToolDetails },
+	options: ToolRenderResultOptions,
+	theme: RenderTheme,
+	context: RenderContext,
+): Component {
+	const state = context.state as CodemodeRenderState;
+	const calls = Array.isArray(result.details?.calls) ? result.details.calls : [];
+	const { output, wallTimeMs } = extractCodemodeOutput(result);
+	const durationMs = codemodeTimerMs(context, options.isPartial, wallTimeMs);
+	const header = codemodeHeaderText(theme, calls, {
+		isPartial: options.isPartial,
+		isError: context.isError,
+		outputLines: output ? countLines(output) : 0,
+		durationMs,
+	});
+	const headerLine = new Text(header, context.outputPad, 0);
+
+	const yieldAndReturn = (component: Component): Component => {
+		state.yieldToResult = true;
+		return component;
+	};
+
+	// 运行中且收起：标题 + 首条运行中的嵌套调用子行。
+	if (options.isPartial && !options.expanded) {
+		const running = calls.find((call) => call.status === "running");
+		if (!running) return yieldAndReturn(headerLine);
+		const sub =
+			theme.fg("dim", "└ ") +
+			theme.fg("warning", "… ") +
+			theme.fg("toolTitle", oneLine(running.name, 80)) +
+			(running.args ? theme.fg("dim", ` ${oneLine(running.args, 80)}`) : "");
+		const container = new Container();
+		container.addChild(headerLine);
+		container.addChild(new SingleLine(sub, context.outputPad));
+		return yieldAndReturn(container);
+	}
+
+	// 成功结束且收起：只留一行摘要。
+	if (!options.expanded && !context.isError) return yieldAndReturn(headerLine);
+
+	// 展开或出错：标题在块外，详情进 toolPendingBg 块。
+	const container = new Container();
+	container.addChild(headerLine);
+	const box = blockBox(theme, context.outputPad);
+
+	if (options.expanded) {
+		const code = stringArg(context.args, "code").replace(/\r/g, "").replace(/\t/g, "   ").trimEnd();
+		if (code) {
+			appendSection(box, new Text(highlightCodemodeScript(state, code, theme), 0, 0));
+		}
+		if (calls.length > 0) {
+			const lines = calls.map((call) => formatCodemodeCall(call, theme, true));
+			const priced = calls.filter((call) => typeof call.cost === "number" && Number.isFinite(call.cost) && call.cost > 0);
+			if (priced.length > 1) {
+				const total = priced.reduce((sum, call) => sum + call.cost!, 0);
+				lines.push(theme.fg("muted", `Model calls: ${formatCost(total)}`));
+			}
+			appendSection(box, new Text(lines.join("\n"), 0, 0));
+		}
+		if (!options.isPartial && output) {
+			const lines = collapseBlankLines(output.replace(/\t/g, "   ").split("\n"));
+			if (lines.length > 0) {
+				const style = context.isError
+					? (line: string) => theme.fg("error", line)
+					: (line: string) => theme.fg("toolOutput", line);
+				appendSection(box, new Text(lines.map(style).join("\n"), 0, 0));
+			}
+		}
+		if (!options.isPartial && result.details?.fullOutputPath && !output.includes(result.details.fullOutputPath)) {
+			appendSection(box, new Text(theme.fg("muted", `Full output: ${result.details.fullOutputPath}`), 0, 0));
+		}
+	} else {
+		// 收起态出错：只显示失败的嵌套调用与错误正文。
+		const failedCalls = calls.filter((call) => call.status === "error");
+		if (failedCalls.length > 0) {
+			appendSection(
+				box,
+				new Text(failedCalls.map((call) => formatCodemodeCall(call, theme, true)).join("\n"), 0, 0),
+			);
+		}
+		if (output) {
+			const lines = collapseBlankLines(output.replace(/\t/g, "   ").split("\n"));
+			if (lines.length > 0) {
+				appendSection(box, new Text(lines.map((line) => theme.fg("error", line)).join("\n"), 0, 0));
+			}
+		}
+	}
+
+	if (box.children.length > 0) container.addChild(box);
+	return yieldAndReturn(container);
+}
+
+// ============================================================================
 // 表外工具的通用折叠
 // ============================================================================
 
@@ -1076,6 +1424,22 @@ const CUSTOM_RENDERERS: Record<string, ToolRenderers> = {
 			);
 		},
 	},
+
+	// ---------------------------------------------------------------- codemode
+	codemode: {
+		renderShell: "self",
+		renderCall(args, theme, context) {
+			return renderCodemodeCall(args, theme, context);
+		},
+		renderResult(result, options, theme, context) {
+			return renderCodemodeResult(
+				result as { content: Array<{ type: string; text?: string }>; details?: CodemodeToolDetails },
+				options,
+				theme,
+				context,
+			);
+		},
+	},
 };
 
 /**
@@ -1124,6 +1488,14 @@ export default function (pi: ExtensionAPI) {
 		const thinkingFg = ctx.ui.theme.getFgAnsi("thinkingText");
 		ctx.ui.setHiddenThinkingLabel(`\x1b[0m${thinkingFg}Thinking...`);
 	});
+	// 组件因会话切换、树跳转或聊天区重建被卸载时收不到最终结果帧，由生命周期事件补清定时器。
+	pi.on("tool_execution_end", (event) => {
+		stopCodemodeTimersFor(event.toolCallId);
+	});
+	pi.on("agent_end", clearCodemodeTimers);
+	pi.on("session_before_switch", clearCodemodeTimers);
+	pi.on("session_before_tree", clearCodemodeTimers);
+	pi.on("session_shutdown", clearCodemodeTimers);
 
 	// 先看定制表；表外工具里，`UPSTREAM_RENDERER_TOOLS` 换壳沿用上游渲染，其余尊重
 	// 上游：任一渲染槽存在时整体让位，两者都没有才折叠。

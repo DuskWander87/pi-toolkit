@@ -40,8 +40,10 @@ installMinimalTools({
 	registerToolRenderer(r: (name: string, next: () => unknown) => any) {
 		resolver = r;
 	},
-	on(_event: string, handler: (event: unknown, ctx: unknown) => void) {
-		handler({}, { ui: { theme: { getFgAnsi: () => "" }, setHiddenThinkingLabel() {} } });
+	on(event: string, handler: (event: unknown, ctx: unknown) => void) {
+		if (event === "session_start") {
+			handler({}, { ui: { theme: { getFgAnsi: () => "" }, setHiddenThinkingLabel() {} } });
+		}
 	},
 } as any);
 
@@ -324,6 +326,122 @@ check("搜索工具展开出错时调用行仍单独一段", () => {
 	assert.equal(bgOf(lines[0]), undefined, JSON.stringify(plain(lines)));
 	assert.ok(stripTerminalSequences(lines[0]!).includes('search  "pi tui"'), JSON.stringify(plain(lines)));
 	assert.notEqual(bgOf(lines[1]), undefined, JSON.stringify(plain(lines)));
+});
+
+// ---------------------------------------------------------------- codemode 三扩展联调
+check("codemode 在三扩展同时安装时逐条紧凑显示，不进摘要且左缘对齐", () => {
+	const codemodeRender = resolver!("codemode", () => ({
+		renderCall: () => new Text("UPSTREAM_CODEMODE", 0, 0),
+		renderResult: () => new Text("UPSTREAM_RESULT", 0, 0),
+	}));
+	const row = new ToolExecutionComponent(
+		"codemode",
+		"cm-int-1",
+		{ code: 'await tools.read({ path: "src/a.ts" })' },
+		{ outputPad: 1 },
+		codemodeRender,
+		{ requestRender() {} } as any,
+		process.cwd(),
+	);
+	row.markExecutionStarted();
+	row.setArgsComplete();
+
+	// 1. 执行中：标题带圆点、└ 子行对齐第 2 列，且无整块底色。
+	row.updateResult(
+		{
+			content: [],
+			details: {
+				calls: [
+					{ id: "c/1", name: "find", args: '{"pattern":"*.ts"}', status: "ok", durationMs: 10 },
+					{ id: "c/2", name: "read", args: '{"path":"src/a.ts"}', status: "running" },
+				],
+			},
+		} as any,
+		true,
+	);
+	const runningLines = bodyLines(row.render(WIDTH));
+	assert.equal(runningLines.length, 2, JSON.stringify(plain(runningLines)));
+	assert.equal(runningLines.some((line) => bgOf(line) !== undefined), false, JSON.stringify(plain(runningLines)));
+	assert.ok(plain(runningLines)[0]!.startsWith("● codemode · 1/2 calls"), JSON.stringify(plain(runningLines)));
+	assert.ok(plain(runningLines)[1]!.startsWith("  └ … read "), JSON.stringify(plain(runningLines)));
+
+	// 2. 结束后与普通 bash 同处一个区间：codemode 收成 1 行无底色、不计入摘要行。
+	row.updateResult(
+		{
+			content: [{ type: "text", text: "Script completed\nWall time 0.2 seconds\nOutput:\n" }, { type: "text", text: "ok" }],
+			details: {
+				calls: [
+					{ id: "c/1", name: "find", args: '{"pattern":"*.ts"}', status: "ok", durationMs: 10 },
+					{ id: "c/2", name: "read", args: '{"path":"src/a.ts"}', status: "ok", durationMs: 5 },
+				],
+			},
+			durationMs: 200,
+		} as any,
+		false,
+	);
+	const chat = new Container();
+	chat.addChild(assistantRow(""));
+	chat.addChild(row);
+	chat.addChild(toolRow("b-int-1", "ls"));
+	const mode = { chatContainer: chat, toolOutputExpanded: false, ui: { requestRender() {} } };
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	const collapsed = bodyLines(chat.render(WIDTH));
+	assert.equal(collapsed.length, 2, JSON.stringify(plain(collapsed)));
+	assert.equal(plain(collapsed)[0]!.trimEnd(), "  ran 1 bash command");
+	assert.equal(plain(collapsed)[1]!.trimEnd(), "● codemode find, read · 0.2s");
+	assert.equal(bgOf(collapsed[1]!), undefined, "收起态 codemode 不应铺底色");
+
+	// 3. 展开态：标题在块外无底色，内容块带 toolPendingBg 底色。
+	row.setExpanded(true);
+	const expanded = bodyLines(row.render(WIDTH));
+	assert.equal(bgOf(expanded[0]!), undefined, JSON.stringify(plain(expanded)));
+	assert.notEqual(bgOf(expanded[1]!), undefined, JSON.stringify(plain(expanded)));
+
+	// 4. 多行嵌套调用错误在 message-marks + outputPad=1 下首行与续行左缘对齐（均落在第 6 列，相对 ✗ 缩进 4 格）。
+	const errRow = new ToolExecutionComponent(
+		"codemode",
+		"cm-int-err",
+		{ code: 'await tools.bash({ command: "false" })' },
+		{ outputPad: 1 },
+		codemodeRender,
+		{ requestRender() {} } as any,
+		process.cwd(),
+	);
+	errRow.markExecutionStarted();
+	errRow.setArgsComplete();
+	errRow.updateResult(
+		{
+			content: [
+				{ type: "text", text: "Script failed\nWall time 0.1 seconds\nOutput:\n" },
+				{ type: "text", text: "Script error:\nboom" },
+			],
+			details: {
+				calls: [
+					{
+						id: "c/1",
+						name: "bash",
+						args: '{"command":"false"}',
+						status: "error",
+						durationMs: 5,
+						error: "err line 1\nerr line 2",
+					},
+				],
+			},
+			isError: true,
+			durationMs: 100,
+		} as any,
+		false,
+	);
+	const errLines = plain(bodyLines(errRow.render(WIDTH)));
+	const callLine = errLines.find((line) => line.includes("✗ bash"))!;
+	const errLine1 = errLines.find((line) => line.includes("err line 1"))!;
+	const errLine2 = errLines.find((line) => line.includes("err line 2"))!;
+	assert.ok(callLine && errLine1 && errLine2, JSON.stringify(errLines));
+	assert.equal(callLine.indexOf("✗"), 2, JSON.stringify(errLines));
+	assert.equal(errLine1.indexOf("err line 1"), 6, JSON.stringify(errLines));
+	assert.equal(errLine2.indexOf("err line 2"), 6, JSON.stringify(errLines));
 });
 
 finish();

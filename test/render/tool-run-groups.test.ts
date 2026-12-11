@@ -110,6 +110,7 @@ check("逐条可见的工具与单条调用不聚合", () => {
 	assert.equal(isGroupable([SKILL_TOOL_NAME, "bash"]), false);
 	// 子代理的 token 用量与输出只在它自己的结果行上，收进摘要就没了。
 	assert.equal(isGroupable([SUBAGENT_TOOL_NAME, "bash"]), false);
+	assert.equal(isGroupable(["codemode", "bash"]), false);
 	assert.equal(isGroupable(["bash"]), false);
 	assert.equal(isGroupable(["bash", "grep"]), true);
 });
@@ -1646,6 +1647,55 @@ check("只有一次 subagent 调用时不生成摘要行", () => {
 
 	assert.equal(summariesOf(mode).length, 0);
 	assert.equal(mode.chatContainer.children.includes(subagent), true);
+});
+
+check("codemode 调用不并入摘要行，调用行始终可见", () => {
+	const code = finish(toolRow("codemode", "cm1", { code: "return 42" }));
+	const mode = fakeMode([assistantRow({}), code, finishedBash("c1", "ls"), finishedBash("c2", "pwd")]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	const summaries = summariesOf(mode);
+	assert.equal(summaries.length, 1);
+	const lines = plain(summaries[0]!.render(WIDTH));
+	// 摘要行只统计普通调用，codemode 的脚本与嵌套调用在下面逐条显示。
+	assert.equal(lines[1]!.trimStart(), "ran 2 bash commands");
+	assert.ok(
+		lines.some((line) => line.includes('code="return 42"')),
+		JSON.stringify(lines),
+	);
+});
+
+check("只有 codemode 调用时不生成摘要行", () => {
+	const first = finish(toolRow("codemode", "cm1", { code: "return 1" }));
+	const second = finish(toolRow("codemode", "cm2", { code: "return 2" }));
+	const mode = fakeMode([assistantRow({}), first, second]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	assert.equal(summariesOf(mode).length, 0);
+	assert.ok(mode.chatContainer.children.includes(first));
+	assert.ok(mode.chatContainer.children.includes(second));
+});
+
+check("执行中的 codemode 不计入摘要行，也不出现在 └ 子行中", () => {
+	const runningCode = toolRow("codemode", "cm1", { code: "await tools.bash({ command: 'ls' })" });
+	const mode = fakeMode([assistantRow({}), runningCode, finishedBash("c1", "ls")]);
+	groupToolRuns(mode);
+	groupSilentTurns(mode);
+
+	const summaries = summariesOf(mode);
+	assert.equal(summaries.length, 1);
+	const lines = plain(summaries[0]!.render(WIDTH));
+	assert.equal(lines[1]!.trimStart(), "ran 1 bash command");
+	assert.ok(
+		!lines.some((line) => line.includes("└")),
+		JSON.stringify(lines),
+	);
+	assert.ok(
+		lines.some((line) => line.includes("codemode")),
+		JSON.stringify(lines),
+	);
 });
 
 /** `pi-web-access` 默认注册的四个工具；上游改名后这里与 `SOLO_TOOLS` 同时失效。 */

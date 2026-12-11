@@ -31,13 +31,13 @@
 有失败时
   Thought for 12s, ran 3 bash commands · 1 failed
 
-逐条可见的工具（`edit` / `write` / `skill` / `subagent`，以及 `pi-web-access` 的四个工具）
+逐条可见的工具（`edit` / `write` / `skill` / `subagent` / `codemode`，以及 `pi-web-access` 的四个工具）
   Thought for 2s, ran 1 bash command
   ● [skill] write (ctrl+o to expand)
   ● ✓ scout 三条结论 ↑1.2k ↓300
 ```
 
-摘要行缩进 2 列，与 `message-marks` 的标记栏对齐；摘要行本身不带圆点。执行中额外的那一行 `└ ...` 同样缩进 2 列，行首圆点为绿色，内容为执行中那条调用自身的调用行（`bash` 的命令、`read` 的路径），并行调用时取发起顺序中的第一条。`edit` / `write` / `skill` / `subagent` 始终逐条可见，不由摘要行代表；`skill` 的调用行由 `skill-tool` 渲染，`subagent` 的由 `subagent` 渲染（含每个子代理的 token 用量），`edit` / `write` 的由 `minimal-tools` 渲染。`pi-web-access` 注册的 `web_search` / `source_check` / `fetch_content` / `get_search_content` 同样始终逐条可见。查询词、核查的论断与抓取的网址都只写在各自的调用行与结果里，收进摘要就看不到。其中 `web_search` / `fetch_content` / `get_search_content` 由 `pi-web-access` 自带渲染，`source_check` 没有自带渲染器，交给 `minimal-tools` 或 Pi 的默认渲染。
+摘要行缩进 2 列，与 `message-marks` 的标记栏对齐；摘要行本身不带圆点。执行中额外的那一行 `└ ...` 同样缩进 2 列，行首圆点为绿色，内容为执行中那条调用自身的调用行（`bash` 的命令、`read` 的路径），并行调用时取发起顺序中的第一条。`edit` / `write` / `skill` / `subagent` / `codemode` 始终逐条可见，不由摘要行代表；`skill` 的调用行由 `skill-tool` 渲染，`subagent` 的由 `subagent` 渲染（含每个子代理的 token 用量），`edit` / `write` / `codemode` 的由 `minimal-tools` 渲染（未装时 `codemode` 由 Pi 自带渲染）。`pi-web-access` 注册的 `web_search` / `source_check` / `fetch_content` / `get_search_content` 同样始终逐条可见。查询词、核查的论断与抓取的网址都只写在各自的调用行与结果里，收进摘要就看不到。其中 `web_search` / `fetch_content` / `get_search_content` 由 `pi-web-access` 自带渲染，`source_check` 没有自带渲染器，交给 `minimal-tools` 或 Pi 的默认渲染。
 
 ## 特性
 
@@ -62,7 +62,7 @@
 - 单轮内只有一条工具调用时第一级不聚合，由区间摘要折叠成 `ran 1 read call`
 - 执行中也只有一行摘要：工具行一创建即并入摘要，行数不随调用数量增长；文案用进行时，工具结束后回到完成时。摘要下方另有一行 `└ ...` 显示执行中的那条调用，全部结束后收起
 - 流式中的助手消息按当前内容判定：仅有思考时收在摘要里，正文一出现即拆到摘要行之上，不会落在摘要下方
-- `edit` / `write` / `skill` / `subagent` 始终逐条渲染；它们可以出现在折叠区间内，但不计入摘要。`pi-web-access` 注册的四个工具同样如此；它的激活工具 `web_enable` 不在名单里，与其他调用一样聚合
+- `edit` / `write` / `skill` / `subagent` / `codemode` 始终逐条渲染；它们可以出现在折叠区间内，但不计入摘要。`pi-web-access` 注册的四个工具同样如此；它的激活工具 `web_enable` 不在名单里，与其他调用一样聚合
 - 被中断、报错或截断的轮次是硬边界
 - 用户消息是硬边界；区间前那条回复与区间之后那条收尾回复都留在区间外，作为摘要行的耗时来源
 
@@ -105,7 +105,7 @@ pi remove ./pi-toolkit/extensions/render/tool-run-groups    # 卸载
 
 - `Ctrl+O`：切换 Pi 的全局工具展开状态，摘要与内部工具行一起展开
 - 点击摘要行：收起 / 展开；两级摘要都只有这一行负责切换
-- 收起时 `edit` / `write` / `skill` / `subagent` 行与 `pi-web-access` 的四个工具行逐条显示，点击由该行处理（`edit` / `write` 展开改动，`skill` 展开技能正文，`subagent` 展开子代理输出），不切换摘要；正文位于摘要之外，按自身段落渲染
+- 收起时 `edit` / `write` / `skill` / `subagent` / `codemode` 行与 `pi-web-access` 的四个工具行逐条显示，点击由该行处理（`edit` / `write` 展开改动，`skill` 展开技能正文，`subagent` 展开子代理输出，`codemode` 展开脚本与输出），不切换摘要；正文位于摘要之外，按自身段落渲染
 - 子代理不产生摘要行：并行任务由 `subagent` 自己的一次调用（`tasks` 数组）逐任务渲染，模型若在同一轮发起多次独立 `subagent` 调用，就按调用顺序各占一块
 - 没有扩展自己的配置项
 - 点击依赖终端支持鼠标事件；不支持时仍可用 `Ctrl+O`
@@ -152,7 +152,7 @@ pi remove ./pi-toolkit/extensions/render/tool-run-groups    # 卸载
 
 ## 测试
 
-`test/render/tool-run-groups.test.ts` 覆盖单轮与区间聚合、静默轮次判定与各类边界（文本回复、报错、中断、用户消息）。摘要文案、失败标红与思考耗时单独覆盖，包括收尾回复的耗时并入上方摘要、上方没有摘要时保留标签、重扫后只算一次、思考正文随摘要收起、带工具调用的回复保留自己的标签、回放清除占位标签且不改动已记录的耗时、Pi 再次设置全局标签时不重新写入、流式中的占位保持不变。执行中的聚合覆盖首个调用即成一行、并行调用与逆序结束、事件流中 `message_update` 与 `tool_execution_start` 的即时吸收、流式中的静默轮次不切断区间、正文出现后被拆到摘要之上、流式期间就收进摘要的静默轮次仍保留自己的思考耗时、只含空白的正文片段不会吞并随后到达的正文、流式消息的占位标签与思考开关不被改写、`└` 子行在结束后收起，摘要按发起顺序汇总。带 `description` 的执行中标题覆盖：有描述时用描述、空白与多行取首行、只有正在执行的那条能提供标题、多条并发时回到工具计数且 `└` 子行与摘要行指向同一批调用、阈值边界与不足展示阈值时仍用计数、开始时间由 `tool_execution_start` 记录且 `tool_execution_end` 清掉。展开状态传递、点击行为与实例复用各有用例。逐条可见的工具有单独用例（`edit` / `write` / `skill` / `subagent` 与 `pi-web-access` 的四个工具）：不计入摘要行、收起时逐条可见、只调用它们时不生成摘要行。运行方式见[根 README](../../../README.md#测试)。
+`test/render/tool-run-groups.test.ts` 覆盖单轮与区间聚合、静默轮次判定与各类边界（文本回复、报错、中断、用户消息）。摘要文案、失败标红与思考耗时单独覆盖，包括收尾回复的耗时并入上方摘要、上方没有摘要时保留标签、重扫后只算一次、思考正文随摘要收起、带工具调用的回复保留自己的标签、回放清除占位标签且不改动已记录的耗时、Pi 再次设置全局标签时不重新写入、流式中的占位保持不变。执行中的聚合覆盖首个调用即成一行、并行调用与逆序结束、事件流中 `message_update` 与 `tool_execution_start` 的即时吸收、流式中的静默轮次不切断区间、正文出现后被拆到摘要之上、流式期间就收进摘要的静默轮次仍保留自己的思考耗时、只含空白的正文片段不会吞并随后到达的正文、流式消息的占位标签与思考开关不被改写、`└` 子行在结束后收起，摘要按发起顺序汇总。带 `description` 的执行中标题覆盖：有描述时用描述、空白与多行取首行、只有正在执行的那条能提供标题、多条并发时回到工具计数且 `└` 子行与摘要行指向同一批调用、阈值边界与不足展示阈值时仍用计数、开始时间由 `tool_execution_start` 记录且 `tool_execution_end` 清掉。展开状态传递、点击行为与实例复用各有用例。逐条可见的工具有单独用例（`edit` / `write` / `skill` / `subagent` / `codemode` 与 `pi-web-access` 的四个工具）：不计入摘要行、收起时逐条可见、只调用它们时不生成摘要行。运行方式见[根 README](../../../README.md#测试)。
 
 ---
 
