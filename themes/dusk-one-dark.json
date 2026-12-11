@@ -39,7 +39,7 @@
     "toolErrorBg": "",
     "toolTitle": "",
     "toolOutput": "mutedText",
-    "mdHeading": "yellow",
+    "mdHeading": "text",
     "mdLink": "blue",
     "mdLinkUrl": "mutedText",
     "mdCode": "blue",
