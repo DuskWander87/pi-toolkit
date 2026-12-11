@@ -15,24 +15,24 @@
 
 ```text
 收起
-  Thought for 12s, ran 3 bash commands
-● edit test/render/minimal-tools.test.ts
+  Thought for 12s, ran 3 Bash commands
+● Edit test/render/minimal-tools.test.ts
   ... (4 more lines, ctrl+o to expand)
   +2 −1
 
 单条调用
-  Thought for 1s, ran 1 read call
+  Thought for 1s, ran 1 Read call
   ... (read 的路径与内容在展开后可见)
 
 执行中（一行摘要 + 一行执行中的调用）
-  Thought for 6s, running 5 bash commands
+  Thought for 6s, running 5 Bash commands
   └ bash command="npm test"
 
 有失败时
-  Thought for 12s, ran 3 bash commands · 1 failed
+  Thought for 12s, ran 3 Bash commands · 1 failed
 
 逐条可见的工具（`edit` / `write` / `skill` / `subagent` / `codemode`，以及 `pi-web-access` 的四个工具）
-  Thought for 2s, ran 1 bash command
+  Thought for 2s, ran 1 Bash command
   ● [skill] write (ctrl+o to expand)
   ● ✓ scout 三条结论 ↑1.2k ↓300
 ```
@@ -59,7 +59,7 @@
 ### 聚合边界
 
 - 回复正文是硬边界：正文先于摘要行渲染，它之后的思考与工具调用另起一行摘要，分组不并入上面那一行；耗时算进哪一行见下面的「思考耗时」
-- 单轮内只有一条工具调用时第一级不聚合，由区间摘要折叠成 `ran 1 read call`
+- 单轮内只有一条工具调用时第一级不聚合，由区间摘要折叠成 `ran 1 Read call`
 - 执行中也只有一行摘要：工具行一创建即并入摘要，行数不随调用数量增长；文案用进行时，工具结束后回到完成时。摘要下方另有一行 `└ ...` 显示执行中的那条调用，全部结束后收起
 - 流式中的助手消息按当前内容判定：仅有思考时收在摘要里，正文一出现即拆到摘要行之上，不会落在摘要下方
 - `edit` / `write` / `skill` / `subagent` / `codemode` 始终逐条渲染；它们可以出现在折叠区间内，但不计入摘要。`pi-web-access` 注册的四个工具同样如此；它的激活工具 `web_enable` 不在名单里，与其他调用一样聚合
@@ -70,17 +70,17 @@
 
 | 状态 | 文案 |
 |---|---|
-| 收起，有思考耗时 | `Thought for 28s, ran 8 bash commands` |
-| 收起，无思考耗时 | `ran 8 bash commands` |
-| 还在执行 | `running 8 bash commands`；装了 `bash-description`、只有这一条调用在跑、模型为它填了描述、且已跑满 1.5 秒时改用描述，如 `running 搜索源码中的 TODO 标记`。有思考耗时则在前面加 `Thought for 3s, `。下一行 `└ bash command="npm test"` |
+| 收起，有思考耗时 | `Thought for 28s, ran 8 Bash commands` |
+| 收起，无思考耗时 | `ran 8 Bash commands` |
+| 还在执行 | `running 8 Bash commands`；装了 `bash-description`、只有这一条调用在跑、模型为它填了描述、且已跑满 1.5 秒时改用描述，如 `running 搜索源码中的 TODO 标记`。有思考耗时则在前面加 `Thought for 3s, `。下一行 `└ bash command="npm test"` |
 | 有失败 | 在末尾追加 ` · 1 failed`，只有这一段标红，摘要正文用 `muted`，与 Pi 其它次级文字同一档 |
 
 执行中的调用一并计入摘要：自第一个调用出现起就是一行，并行调用中先结束的一条不另起一行，也不提前转为完成时。
 
-摘要按工具注册名汇总，不另起展示别名。`bash` 执行的是命令，量词用 `commands`：
+摘要中的工具名与 `minimal-tools` 同口径，按分隔符转为大驼峰展示名，其中 `ls` 显示为 `LS`。`bash` 执行的是命令，量词用 `commands`：
 
-- `2 bash commands`
-- `1 read call` / `3 read calls`
+- `2 Bash commands`
+- `1 Read call` / `3 Read calls`
 
 ### 思考耗时
 
@@ -152,7 +152,7 @@ pi remove ./pi-toolkit/extensions/render/tool-run-groups    # 卸载
 
 ## 测试
 
-`test/render/tool-run-groups.test.ts` 覆盖单轮与区间聚合、静默轮次判定与各类边界（文本回复、报错、中断、用户消息）。摘要文案、失败标红与思考耗时单独覆盖，包括收尾回复的耗时并入上方摘要、上方没有摘要时保留标签、重扫后只算一次、思考正文随摘要收起、带工具调用的回复保留自己的标签、回放清除占位标签且不改动已记录的耗时、Pi 再次设置全局标签时不重新写入、流式中的占位保持不变。执行中的聚合覆盖首个调用即成一行、并行调用与逆序结束、事件流中 `message_update` 与 `tool_execution_start` 的即时吸收、流式中的静默轮次不切断区间、正文出现后被拆到摘要之上、流式期间就收进摘要的静默轮次仍保留自己的思考耗时、只含空白的正文片段不会吞并随后到达的正文、流式消息的占位标签与思考开关不被改写、`└` 子行在结束后收起，摘要按发起顺序汇总。带 `description` 的执行中标题覆盖：有描述时用描述、空白与多行取首行、只有正在执行的那条能提供标题、多条并发时回到工具计数且 `└` 子行与摘要行指向同一批调用、阈值边界与不足展示阈值时仍用计数、开始时间由 `tool_execution_start` 记录且 `tool_execution_end` 清掉。展开状态传递、点击行为与实例复用各有用例。逐条可见的工具有单独用例（`edit` / `write` / `skill` / `subagent` / `codemode` 与 `pi-web-access` 的四个工具）：不计入摘要行、收起时逐条可见、只调用它们时不生成摘要行。运行方式见[根 README](../../../README.md#测试)。
+`test/render/tool-run-groups.test.ts` 覆盖单轮与区间聚合、静默轮次判定与各类边界（文本回复、报错、中断、用户消息）。摘要文案、工具名大驼峰转换、失败标红与思考耗时单独覆盖，包括收尾回复的耗时并入上方摘要、上方没有摘要时保留标签、重扫后只算一次、思考正文随摘要收起、带工具调用的回复保留自己的标签、回放清除占位标签且不改动已记录的耗时、Pi 再次设置全局标签时不重新写入、流式中的占位保持不变。执行中的聚合覆盖首个调用即成一行、并行调用与逆序结束、事件流中 `message_update` 与 `tool_execution_start` 的即时吸收、流式中的静默轮次不切断区间、正文出现后被拆到摘要之上、流式期间就收进摘要的静默轮次仍保留自己的思考耗时、只含空白的正文片段不会吞并随后到达的正文、流式消息的占位标签与思考开关不被改写、`└` 子行在结束后收起，摘要按发起顺序汇总。带 `description` 的执行中标题覆盖：有描述时用描述、空白与多行取首行、只有正在执行的那条能提供标题、多条并发时回到工具计数且 `└` 子行与摘要行指向同一批调用、阈值边界与不足展示阈值时仍用计数、开始时间由 `tool_execution_start` 记录且 `tool_execution_end` 清掉。展开状态传递、点击行为与实例复用各有用例。逐条可见的工具有单独用例（`edit` / `write` / `skill` / `subagent` / `codemode` 与 `pi-web-access` 的四个工具）：不计入摘要行、收起时逐条可见、只调用它们时不生成摘要行。运行方式见[根 README](../../../README.md#测试)。
 
 ---
 

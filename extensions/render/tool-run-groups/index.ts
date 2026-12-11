@@ -17,8 +17,8 @@
  * 那行摘要，所以收起态不会在摘要下面多留一行 `Thought for Ns`。展开后显示思考正文，
  * Pi 的 `hideThinkingBlock` 为 `true` 时这些轮次不显示任何思考内容（耗时只在摘要行上）。
  *
- * 收起：`Thought for 28s, ran 8 bash commands`；执行中同样只有一行，文案换成
- * 进行时 `running 8 bash commands`，下面再跟一行 `└ <正在跑的那条调用>`。工具行
+ * 收起：`Thought for 28s, ran 8 Bash commands`；执行中同样只有一行，文案换成
+ * 进行时 `running 8 Bash commands`，下面再跟一行 `└ <正在跑的那条调用>`。工具行
  * 一创建就并入摘要，行数不随后续调用增长；工具结束后重扫，文案回到完成时、子行收起。
  * 有失败时只把计数片段标红（`· 1 failed`），摘要正文走 `muted`，一两个调用失败
  * 不代表整段都失败。展开（Ctrl+O 或点击摘要行）显示每个调用各自的完整内容。
@@ -83,7 +83,7 @@ const MIN_RUN = 2;
  * 进行中标题的展示阈值：超过这个时长的调用才用描述代替计数。
  *
  * 密集的短命令下摘要行会不断换字，而一句话反复被整句替换比数字变化更吵；
- * 短命令本来看不出在跑什么，描述也帮不上忙。阈值内的调用仍是 `running N bash commands`。
+ * 短命令本来看不出在跑什么，描述也帮不上忙。阈值内的调用仍是 `running N Bash commands`。
  */
 export const ACTIVITY_DELAY_MS = 1500;
 
@@ -153,7 +153,22 @@ export interface ToolRunGroupOptions {
 	requestRender: () => void;
 }
 
-/** 把工具名序列汇总成 `2 bash commands, 1 read call`。 */
+/** 无分隔符工具名的惯例拼写：与 `minimal-tools` 同口径，两个扩展可单独安装，各自持有。 */
+const TOOL_DISPLAY_NAMES = new Map<string, string>([
+	["ls", "LS"],
+	["codemode", "CodeMode"],
+]);
+
+/** 工具注册名转为大驼峰展示名：`weird-tool` → `WeirdTool`、`source_check` → `SourceCheck`、`readFile` → `ReadFile`。 */
+export function formatToolName(name: string): string {
+	const special = TOOL_DISPLAY_NAMES.get(name.toLowerCase());
+	if (special) return special;
+	const parts = name.split(/[-_.:/\s]+/).filter(Boolean);
+	if (parts.length === 0) return name;
+	return parts.map((part) => part.replace(/^./u, (ch) => ch.toUpperCase())).join("");
+}
+
+/** 把工具名序列汇总成 `2 Bash commands, 1 Read call`。 */
 export function summarize(toolNames: readonly string[]): string {
 	const order: string[] = [];
 	const counts = new Map<string, number>();
@@ -165,8 +180,9 @@ export function summarize(toolNames: readonly string[]): string {
 		.map((name) => {
 			const count = counts.get(name)!;
 			const plural = count > 1 ? "s" : "";
+			const display = formatToolName(name);
 			// bash 跑的是命令，量词用 command；其余工具用 call。
-			return name === "bash" ? `${count} bash command${plural}` : `${count} ${name} call${plural}`;
+			return name === "bash" ? `${count} ${display} command${plural}` : `${count} ${display} call${plural}`;
 		})
 		.join(", ");
 }
@@ -182,7 +198,7 @@ function seconds(thoughtMs: number): number {
 }
 
 /**
- * 收起态的完整摘要：`Thought for 2s, ran 3 bash commands`；执行中用 `running`。
+ * 收起态的完整摘要：`Thought for 2s, ran 3 Bash commands`；执行中用 `running`。
  *
  * 执行时的 `activity` 来自正在跑的那条 bash 自带的 `description`（`bash-description`
  * 扩展提供），且只在该调用已持续达到 `ACTIVITY_DELAY_MS`、并且是唯一一条执行中的

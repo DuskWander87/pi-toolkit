@@ -23,6 +23,7 @@ import extend, {
 	clearReplayedThoughtLabels,
 	describeRun,
 	finishMessage,
+	formatToolName,
 	groupSilentTurns,
 	groupToolRuns,
 	installToolRunGroups,
@@ -36,6 +37,7 @@ import extend, {
 	trackThinking,
 } from "../../extensions/render/tool-run-groups/index.ts";
 import { SUCCESS_MARKER_COLOR } from "../../extensions/render/message-marks/index.ts";
+import { formatToolName as minimalFormatToolName } from "../../extensions/render/minimal-tools/index.ts";
 import { TOOL_NAME as SKILL_TOOL_NAME } from "../../extensions/agent/skill-tool/index.ts";
 import { TOOL_NAME as SUBAGENT_TOOL_NAME } from "../../extensions/agent/subagent/index.ts";
 import { check, finish as finishSuite } from "../harness.ts";
@@ -96,11 +98,54 @@ function groupOf(mode: { chatContainer: Container }): ToolRunGroup {
 	return groups[0] as ToolRunGroup;
 }
 
-check("按首次出现顺序汇总，bash 用 command 作量词", () => {
-	assert.equal(summarize(["bash", "read", "bash"]), "2 bash commands, 1 read call");
-	assert.equal(summarize(["bash"]), "1 bash command");
-	assert.equal(summarize(["read", "read"]), "2 read calls");
-	assert.equal(summarize(["grep", "find", "ls"]), "1 grep call, 1 find call, 1 ls call");
+check("按首次出现顺序汇总，bash 用 command 作量词，工具名转为大驼峰", () => {
+	assert.equal(summarize(["bash", "read", "bash"]), "2 Bash commands, 1 Read call");
+	assert.equal(summarize(["bash"]), "1 Bash command");
+	assert.equal(summarize(["read", "read"]), "2 Read calls");
+	assert.equal(summarize(["grep", "find", "ls"]), "1 Grep call, 1 Find call, 1 LS call");
+	assert.equal(
+		summarize(["weird-tool", "source_check", "readFile", "weird-tool"]),
+		"2 WeirdTool calls, 1 SourceCheck call, 1 ReadFile call",
+	);
+	assert.equal(
+		summarize(["mcp__context7__query-docs", "fs.read_file", "查天气", "---"]),
+		"1 McpContext7QueryDocs call, 1 FsReadFile call, 1 查天气 call, 1 --- call",
+	);
+});
+
+check("formatToolName 与 minimal-tools 同口径", () => {
+	// 两个扩展可单独安装，各自持有一份转换逻辑，改一处要同步另一处。
+	const names = [
+		"bash",
+		"read",
+		"write",
+		"edit",
+		"grep",
+		"find",
+		"ls",
+		"LS",
+		"codemode",
+		"weird-tool",
+		"source_check",
+		"web_search",
+		"readFile",
+		"ReadFile",
+		"getHTTPResponse",
+		"mcp__context7__query-docs",
+		"fs.read_file",
+		"github:create_issue",
+		"ns/sub_tool",
+		"_leading__trailing-",
+		"---",
+		"",
+		"查天气",
+		"constructor",
+		"__proto__",
+		"toString",
+	];
+	for (const name of names) {
+		assert.equal(formatToolName(name), minimalFormatToolName(name), name);
+	}
 });
 
 check("逐条可见的工具与单条调用不聚合", () => {
@@ -116,9 +161,9 @@ check("逐条可见的工具与单条调用不聚合", () => {
 });
 
 check("摘要带思考耗时时四舍五入到秒", () => {
-	assert.equal(describeRun(["bash", "bash"], 2400), "Thought for 2s, ran 2 bash commands");
-	assert.equal(describeRun(["bash", "bash"], 40), "Thought for 1s, ran 2 bash commands");
-	assert.equal(describeRun(["bash", "bash"]), "ran 2 bash commands");
+	assert.equal(describeRun(["bash", "bash"], 2400), "Thought for 2s, ran 2 Bash commands");
+	assert.equal(describeRun(["bash", "bash"], 40), "Thought for 1s, ran 2 Bash commands");
+	assert.equal(describeRun(["bash", "bash"]), "ran 2 Bash commands");
 });
 
 check("执行中：bash 的 description 充当任务标题，结束后回到计数", () => {
@@ -142,14 +187,14 @@ check("执行中：bash 的 description 充当任务标题，结束后回到计�
 	groupToolRuns(mode);
 	groupSilentTurns(mode);
 	lines = plain(summariesOf(mode)[0]!.render(WIDTH));
-	assert.equal(lines[1]!.trimStart(), "ran 2 bash commands", "结束后回到计数文案");
+	assert.equal(lines[1]!.trimStart(), "ran 2 Bash commands", "结束后回到计数文案");
 });
 
 check("执行中：没有可用的 description 时退回计数，多行只取第一行", () => {
 	const cases: Array<[Record<string, unknown>, string]> = [
-		[{ command: "ls" }, "running 1 bash command"],
-		[{ command: "ls", description: "   " }, "running 1 bash command"],
-		[{ command: "ls", description: 42 }, "running 1 bash command"],
+		[{ command: "ls" }, "running 1 Bash command"],
+		[{ command: "ls", description: "   " }, "running 1 Bash command"],
+		[{ command: "ls", description: 42 }, "running 1 Bash command"],
 		[{ command: "ls", description: "看目录\n第二条" }, "running 看目录"],
 	];
 	for (const [args, expected] of cases) {
@@ -179,7 +224,7 @@ check("执行中：只有正在跑的那条调用能提供标题", () => {
 
 	assert.equal(
 		plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
-		"running 1 bash command, 1 read call",
+		"running 1 Bash command, 1 Read call",
 		"标题只来自正在执行的 bash",
 	);
 });
@@ -197,7 +242,7 @@ check("执行中：多条并发时摘要行回到聚合计数，与 └ 子行�
 	const lines = plain(summariesOf(mode)[0]!.render(WIDTH));
 	assert.equal(
 		lines[1]!.trimStart(),
-		"running 1 read call, 1 bash command",
+		"running 1 Read call, 1 Bash command",
 		"描述只能代表其中一条，多条并发时不给单条标题",
 	);
 	assert.ok(
@@ -216,7 +261,7 @@ check("执行中：两条 bash 同时跑也不给单条描述", () => {
 	groupToolRuns(mode);
 	groupSilentTurns(mode);
 
-	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "running 2 bash commands");
+	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "running 2 Bash commands");
 });
 
 check("执行中：edit 自己逐条渲染，不算并发，bash 仍用描述", () => {
@@ -250,7 +295,7 @@ check("执行中：未超过展示阈值的调用不用描述", () => {
 
 	assert.equal(
 		plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
-		"running 1 bash command",
+		"running 1 Bash command",
 		"短命令只留计数，不换整句描述",
 	);
 });
@@ -267,7 +312,7 @@ check("执行结束后清掉开始时间，不把标题带进后续渲染", () =
 	markExecutionEnd("c1");
 	groupToolRuns(mode);
 	groupSilentTurns(mode);
-	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "ran 1 bash command");
+	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "ran 1 Bash command");
 });
 
 check("相邻工具行合并为一个聚合组件", () => {
@@ -324,7 +369,7 @@ check("收起态是空行 + 一行摘要，缩进到标记栏所在列", () => {
 	const lines = plain(groupOf(mode).render(WIDTH));
 	assert.equal(lines.length, 2);
 	assert.equal(lines[0], "");
-	assert.equal(lines[1]!.trimStart(), "ran 2 bash commands");
+	assert.equal(lines[1]!.trimStart(), "ran 2 Bash commands");
 	assert.equal(lines[1]!.length - lines[1]!.trimStart().length, 2);
 });
 
@@ -339,7 +384,7 @@ check("展开态先摘要行，再铺开每个工具行的完整内容", () => {
 	group.setExpanded(true);
 	const lines = plain(group.render(WIDTH));
 	assert.equal(lines[0], "");
-	assert.equal(lines[1]!.trimStart(), "ran 2 bash commands");
+	assert.equal(lines[1]!.trimStart(), "ran 2 Bash commands");
 	assert.equal(lines.length, 2 + expected.render(WIDTH).length);
 	// 展开态下 Pi 把参数铺成 `command: ls` 这样的多行，这里只校验内容已铺开。
 	assert.ok(lines.slice(2).some((line) => line.includes("command")), JSON.stringify(lines));
@@ -349,7 +394,7 @@ check("失败时标注数量", () => {
 	const failed = fakeMode([finishedBash("c1", "ls"), finish(bashRow("c2", "pwd"), true)]);
 	groupToolRuns(failed);
 	const line = plain(groupOf(failed).render(WIDTH))[1]!;
-	assert.ok(line.includes("ran 2 bash commands"), line);
+	assert.ok(line.includes("ran 2 Bash commands"), line);
 	assert.ok(line.includes("1 failed"), line);
 });
 
@@ -364,7 +409,7 @@ check("失败只把计数片段标红，摘要正文用 muted", () => {
 		requestRender() {},
 	});
 	const groupLine = group.render(200)[1]!;
-	assert.ok(groupLine.includes("{muted|ran 2 bash commands}"), groupLine);
+	assert.ok(groupLine.includes("{muted|ran 2 Bash commands}"), groupLine);
 	assert.ok(groupLine.includes("{error| · 1 failed}"), groupLine);
 
 	const summary = new ToolRunSummary({
@@ -374,7 +419,7 @@ check("失败只把计数片段标红，摘要正文用 muted", () => {
 		requestRender() {},
 	});
 	const summaryLine = summary.render(200)[1]!;
-	assert.ok(summaryLine.includes("{muted|ran 2 bash commands}"), summaryLine);
+	assert.ok(summaryLine.includes("{muted|ran 2 Bash commands}"), summaryLine);
 	assert.ok(summaryLine.includes("{error| · 1 failed}"), summaryLine);
 });
 
@@ -476,7 +521,7 @@ check("显示思考时，收起态也不渲染静默轮次的思考正文", () =
 
 	const collapsed = plain(summary.render(WIDTH));
 	assert.equal(collapsed.length, 2, JSON.stringify(collapsed));
-	assert.equal(collapsed[1]!.trimStart(), "Thought for 2s, ran 2 bash commands");
+	assert.equal(collapsed[1]!.trimStart(), "Thought for 2s, ran 2 Bash commands");
 	assert.equal(collapsed.join("\n").includes("这是一段很长的思考正文"), false, JSON.stringify(collapsed));
 
 	summary.setExpanded(true);
@@ -505,8 +550,8 @@ check("带正文的回复把区间分成两行摘要，正文留在两行之间"
 	assert.equal(mode.chatContainer.children.indexOf(before!), 0);
 	assert.equal(mode.chatContainer.children.indexOf(answer), 1, "正文紧跟在它上方那行摘要后");
 	assert.equal(mode.chatContainer.children.indexOf(after!), 2, "正文之后的调用另起一行摘要");
-	assert.equal(plain(before!.render(WIDTH))[1]!.trimStart(), "ran 2 bash commands");
-	assert.equal(plain(after!.render(WIDTH))[1]!.trimStart(), "ran 2 bash commands");
+	assert.equal(plain(before!.render(WIDTH))[1]!.trimStart(), "ran 2 Bash commands");
+	assert.equal(plain(after!.render(WIDTH))[1]!.trimStart(), "ran 2 Bash commands");
 
 	const rendered = () => plain(mode.chatContainer.render(WIDTH)).join("\n");
 	assert.ok(rendered().includes("我发现了问题"), rendered());
@@ -556,7 +601,7 @@ check("历史回放收掉隐藏思考的占位标签", () => {
 	clearReplayedThoughtLabels(mode.chatContainer);
 
 	const lines = plain(mode.chatContainer.render(WIDTH)).map((line) => line.trim());
-	assert.ok(lines.includes("ran 2 bash commands"), JSON.stringify(lines));
+	assert.ok(lines.includes("ran 2 Bash commands"), JSON.stringify(lines));
 	assert.ok(lines.includes("审查完成，结论如下。"), JSON.stringify(lines));
 	assert.equal(lines.includes("Thinking..."), false, JSON.stringify(lines));
 });
@@ -662,7 +707,7 @@ check("收尾回复的耗时并入上方摘要，收起态不再多一行标签"
 		assert.equal(summaries[0]!.children.includes(final), false, "最终回复不并入摘要");
 		assert.equal(mode.chatContainer.children.at(-1), final, "最终回复留在摘要下方");
 		const lines = plain(summaries[0]!.render(WIDTH));
-		assert.equal(lines[1]!.trimStart(), "Thought for 1s, ran 2 bash commands");
+		assert.equal(lines[1]!.trimStart(), "Thought for 1s, ran 2 Bash commands");
 		const reply = plain(final.render(WIDTH)).join("\n");
 		assert.ok(reply.includes("已经修好了。"), reply);
 		assert.equal(reply.includes("Thought for"), false, "耗时只在摘要行上，收起态只剩正文");
@@ -729,7 +774,7 @@ check("回复后面紧跟提示行时，耗时照样并进上方摘要", () => {
 
 	assert.equal(
 		plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
-		"Thought for 4s, ran 2 bash commands",
+		"Thought for 4s, ran 2 Bash commands",
 	);
 	assert.equal(plain(final.render(WIDTH)).join("\n").includes("Thought for"), false);
 });
@@ -754,13 +799,13 @@ check("重扫后收尾回复的耗时仍只算一次", () => {
 	});
 
 	const before = summariesOf(mode)[0]!;
-	assert.equal(plain(before.render(WIDTH))[1]!.trimStart(), "Thought for 4s, ran 2 bash commands");
+	assert.equal(plain(before.render(WIDTH))[1]!.trimStart(), "Thought for 4s, ran 2 Bash commands");
 
 	// 重扫复用同一实例，认领的耗时只算一次。
 	groupSilentTurns(mode, { thoughtMsFor: () => 2000 });
 	const after = summariesOf(mode)[0]!;
 	assert.equal(after, before, "区间未变时复用同一实例");
-	assert.equal(plain(after.render(WIDTH))[1]!.trimStart(), "Thought for 4s, ran 2 bash commands");
+	assert.equal(plain(after.render(WIDTH))[1]!.trimStart(), "Thought for 4s, ran 2 Bash commands");
 	assert.equal(plain(final.render(WIDTH)).join("\n").includes("Thought for"), false);
 });
 
@@ -839,7 +884,7 @@ check("stop 但带工具调用的回复不交出耗时，标签留在自己身�
 		const summary = summariesOf(mode)[0]!;
 		assert.equal(
 			plain(summary.render(WIDTH))[1]!.trimStart(),
-			"ran 2 bash commands",
+			"ran 2 Bash commands",
 			"耗时不属于上方摘要",
 		);
 		assert.ok(
@@ -867,7 +912,7 @@ check("连续静默轮次合并成一行摘要，耗时按轮累加", () => {
 	const summary = summariesOf(mode)[0]!;
 	const lines = plain(summary.render(WIDTH));
 	assert.equal(lines.length, 2);
-	assert.equal(lines[1]!.trimStart(), "Thought for 3s, ran 4 bash commands");
+	assert.equal(lines[1]!.trimStart(), "Thought for 3s, ran 4 Bash commands");
 });
 
 check("多轮摘要展开后是完整时间线", () => {
@@ -886,11 +931,11 @@ check("多轮摘要展开后是完整时间线", () => {
 
 	const lines = plain(summary.render(WIDTH));
 	assert.equal(lines[0], "");
-	assert.equal(lines[1]!.trimStart(), "ran 4 bash commands");
+	assert.equal(lines[1]!.trimStart(), "ran 4 Bash commands");
 	// 耗时已在摘要行，展开的静默轮次不再重复显示占位标签。
 	assert.equal(lines.filter((line) => line.includes("Thinking...")).length, 0, JSON.stringify(lines));
 	// 折叠内仍有两组各自的摘要行。
-	assert.equal(lines.filter((line) => line.trimStart().startsWith("ran 2 bash commands")).length, 2);
+	assert.equal(lines.filter((line) => line.trimStart().startsWith("ran 2 Bash commands")).length, 2);
 	assert.ok(lines.length > 8, JSON.stringify(lines));
 });
 
@@ -909,7 +954,7 @@ check("展开摘要不为已计入的静默轮次重复显示耗时标签", () =
 	const summary = summariesOf(mode)[0]!;
 	summary.setExpanded(true);
 	const lines = plain(summary.render(WIDTH));
-	assert.equal(lines[1]!.trimStart(), "Thought for 2s, ran 2 bash commands");
+	assert.equal(lines[1]!.trimStart(), "Thought for 2s, ran 2 Bash commands");
 	assert.equal(lines.filter((line) => line.includes("Thought for 2s")).length, 1, JSON.stringify(lines));
 });
 
@@ -930,7 +975,7 @@ check("请求开头带文本的回复留在摘要外，它引发的工具并入�
 	assert.equal(mode.chatContainer.children[0], text);
 	const summary = summariesOf(mode)[0]!;
 	assert.equal(summary.children.includes(text), false, "带文本的回复不进入折叠");
-	assert.equal(plain(summary.render(WIDTH))[1]!.trimStart(), "Thought for 5s, ran 4 bash commands");
+	assert.equal(plain(summary.render(WIDTH))[1]!.trimStart(), "Thought for 5s, ran 4 Bash commands");
 });
 
 check("带文本回复的耗时并入摘要后，不再单独显示耗时标签", () => {
@@ -946,7 +991,7 @@ check("带文本回复的耗时并入摘要后，不再单独显示耗时标签"
 	groupSilentTurns(mode, { thoughtMsFor: (item) => (item === text ? 2000 : undefined) });
 
 	const summary = summariesOf(mode)[0]!;
-	assert.equal(plain(summary.render(WIDTH))[1]!.trimStart(), "Thought for 2s, ran 2 bash commands");
+	assert.equal(plain(summary.render(WIDTH))[1]!.trimStart(), "Thought for 2s, ran 2 Bash commands");
 	assert.equal(plain(text.render(WIDTH)).join("\n").includes("Thought for 2s"), false, "标签不应与摘要行重复");
 });
 
@@ -960,7 +1005,7 @@ check("只有一条工具调用时也合成一行摘要", () => {
 	assert.equal(summariesOf(mode).length, 1);
 	assert.equal(
 		plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
-		"Thought for 2s, ran 1 bash command",
+		"Thought for 2s, ran 1 Bash command",
 	);
 	assert.equal(plain(text.render(WIDTH)).join("\n").includes("Thought for 2s"), false);
 });
@@ -977,7 +1022,7 @@ check("单条工具调用与思考合成一行摘要，消息标记不再单独�
 	assert.equal(summaries.length, 1);
 	const lines = plain(summaries[0]!.render(WIDTH));
 	assert.equal(lines.length, 2, JSON.stringify(lines));
-	assert.equal(lines[1]!.trimStart(), "Thought for 1s, ran 1 read call");
+	assert.equal(lines[1]!.trimStart(), "Thought for 1s, ran 1 Read call");
 });
 
 check("同一请求的工具段随轮次增长合入同一行摘要", () => {
@@ -989,7 +1034,7 @@ check("同一请求的工具段随轮次增长合入同一行摘要", () => {
 	assert.equal(summariesOf(mode).length, 1);
 	assert.equal(
 		plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
-		"Thought for 1s, ran 2 bash commands",
+		"Thought for 1s, ran 2 Bash commands",
 	);
 
 	mode.chatContainer.addChild(assistantRow({}));
@@ -1002,7 +1047,7 @@ check("同一请求的工具段随轮次增长合入同一行摘要", () => {
 	assert.equal(mode.chatContainer.children[0], text);
 	assert.equal(
 		plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
-		"Thought for 1s, ran 4 bash commands",
+		"Thought for 1s, ran 4 Bash commands",
 	);
 });
 
@@ -1024,7 +1069,7 @@ check("执行中：所有调用收成一行，文案用进行时", () => {
 	assert.equal(mode.chatContainer.children.length, 1, "执行中也只有一行摘要");
 	const lines = plain(summaries[0]!.render(WIDTH));
 	assert.equal(lines.length, 3, `收起态：空行 + 摘要 + 正在跑的那一条\n${JSON.stringify(lines)}`);
-	assert.equal(lines[1]!.trimStart(), "Thought for 3s, running 3 bash commands");
+	assert.equal(lines[1]!.trimStart(), "Thought for 3s, running 3 Bash commands");
 	assert.equal(lines[2]!.trimStart(), '└ bash command="sleep 5"', "子行显示正在跑的那条调用");
 });
 
@@ -1046,7 +1091,7 @@ check("流式中的静默轮次不把区间切成两行", () => {
 	assert.equal(mode.chatContainer.children.length, 2, "正文 + 一行摘要");
 	assert.equal(
 		plain(summaries[0]!.render(WIDTH))[1]!.trimStart(),
-		"running 3 bash commands",
+		"running 3 Bash commands",
 		"已完成的与还在跑的同在一句里",
 	);
 });
@@ -1087,7 +1132,7 @@ check("正文出现后把它拆到摘要之上", () => {
 	assert.equal(children[0], streaming, "正文渲染在摘要之前");
 	assert.equal(
 		plain(children[1]!.render(WIDTH))[1]!.trimStart(),
-		"running 1 bash command",
+		"running 1 Bash command",
 	);
 	assert.equal(internalsOf(streaming).hiddenThinkingLabel, "Thinking...", "占位仍归 Pi");
 });
@@ -1189,7 +1234,7 @@ check("第一个调用出现就收成一行，不先占一行再收起", () => {
 	const summaries = summariesOf(mode);
 	assert.equal(summaries.length, 1);
 	assert.equal(mode.chatContainer.children.length, 1, "执行中也只有一行摘要");
-	assert.equal(plain(summaries[0]!.render(WIDTH))[1]!.trimStart(), "running 1 bash command");
+	assert.equal(plain(summaries[0]!.render(WIDTH))[1]!.trimStart(), "running 1 Bash command");
 });
 
 check("执行中的改动行收进摘要，收起态仍逐条渲染", () => {
@@ -1209,7 +1254,7 @@ check("执行中的改动行收进摘要，收起态仍逐条渲染", () => {
 	assert.equal(mode.chatContainer.children.length, 1, "容器里只有摘要行");
 	assert.equal(summaries[0]!.children.includes(edit), true, "改动行同在一行摘要里");
 	const lines = plain(summaries[0]!.render(WIDTH));
-	assert.equal(lines[1]!.trimStart(), "ran 2 bash commands");
+	assert.equal(lines[1]!.trimStart(), "ran 2 Bash commands");
 	assert.ok(lines.length > 2, "收起态下改动行仍逐条渲染");
 });
 
@@ -1232,7 +1277,7 @@ check("并行调用中先结束的调用不改变行数", () => {
 	assert.equal(mode.chatContainer.children.length, 1, "四条调用也只占一行摘要");
 	assert.equal(
 		plain(summaries[0]!.render(WIDTH))[1]!.trimStart(),
-		"running 4 bash commands",
+		"running 4 Bash commands",
 		"执行中统计全部调用",
 	);
 
@@ -1241,7 +1286,7 @@ check("并行调用中先结束的调用不改变行数", () => {
 	groupSilentTurns(mode);
 	assert.equal(
 		plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
-		"running 4 bash commands",
+		"running 4 Bash commands",
 		"还有调用在跑，行数不变",
 	);
 	assert.equal(summaries[0]!.children.includes(fast), true);
@@ -1252,7 +1297,7 @@ check("并行调用中先结束的调用不改变行数", () => {
 	groupToolRuns(mode);
 	groupSilentTurns(mode);
 	assert.equal(mode.chatContainer.children.length, 1);
-	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "ran 4 bash commands");
+	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "ran 4 Bash commands");
 });
 
 check("并行调用按发起顺序汇总，先结束的调用不改变顺序", () => {
@@ -1263,7 +1308,7 @@ check("并行调用按发起顺序汇总，先结束的调用不改变顺序", (
 	groupSilentTurns(mode);
 	assert.equal(
 		plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
-		"running 1 read call, 1 bash command",
+		"running 1 Read call, 1 Bash command",
 		"执行中的调用也计入摘要",
 	);
 
@@ -1273,7 +1318,7 @@ check("并行调用按发起顺序汇总，先结束的调用不改变顺序", (
 	const summary = summariesOf(mode)[0]!;
 	assert.equal(
 		plain(summary.render(WIDTH))[1]!.trimStart(),
-		"ran 1 read call, 1 bash command",
+		"ran 1 Read call, 1 Bash command",
 		"摘要按发起顺序汇总",
 	);
 	assert.ok(
@@ -1291,7 +1336,7 @@ check("三条并行调用逆序结束时，摘要仍按发起顺序汇总", () =
 	groupSilentTurns(mode);
 	assert.equal(
 		plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(),
-		"running 1 read call, 1 grep call, 1 bash command",
+		"running 1 Read call, 1 Grep call, 1 Bash command",
 		"执行中的调用也计入摘要",
 	);
 
@@ -1304,7 +1349,7 @@ check("三条并行调用逆序结束时，摘要仍按发起顺序汇总", () =
 	const summary = summariesOf(mode)[0]!;
 	assert.equal(
 		plain(summary.render(WIDTH))[1]!.trimStart(),
-		"ran 1 read call, 1 grep call, 1 bash command",
+		"ran 1 Read call, 1 Grep call, 1 Bash command",
 	);
 	assert.deepEqual(summary.children.slice(1), [read, grep, bash], "展开时间线保持发起顺序");
 });
@@ -1317,7 +1362,7 @@ check("执行中的改动行与已完成的工具行并存", () => {
 	groupSilentTurns(mode);
 
 	const summary = summariesOf(mode)[0]!;
-	assert.equal(plain(summary.render(WIDTH))[1]!.trimStart(), "ran 1 bash command");
+	assert.equal(plain(summary.render(WIDTH))[1]!.trimStart(), "ran 1 Bash command");
 	assert.equal(summary.children.includes(edit), true, "改动行同在一行摘要里");
 	assert.equal(mode.chatContainer.children.length, 1, "容器里只有摘要行");
 
@@ -1334,7 +1379,7 @@ check("摘要之后追加的执行中行直接并入同一行摘要", () => {
 	const mode = fakeMode([assistantRow({}), bash]);
 	groupToolRuns(mode);
 	groupSilentTurns(mode);
-	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "ran 1 bash command");
+	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "ran 1 Bash command");
 
 	// 模拟 Pi 在 `tool_execution_start` 时把新工具行追加到容器末尾。
 	const next = toolRow("read", "r1", { path: "a.ts" });
@@ -1348,7 +1393,7 @@ check("摘要之后追加的执行中行直接并入同一行摘要", () => {
 	assert.equal(mode.chatContainer.children.length, 1, "容器里仍然只有一行摘要");
 	assert.equal(
 		plain(rebuilt.render(WIDTH))[1]!.trimStart(),
-		"running 1 bash command, 1 read call",
+		"running 1 Bash command, 1 Read call",
 	);
 });
 
@@ -1378,11 +1423,11 @@ check("多个摘要并存时，执行中行收进自己那一行摘要", () => {
 	groupSilentTurns(mode);
 
 	const first = summariesOf(mode)[0]!;
-	assert.equal(plain(first.render(WIDTH))[1]!.trimStart(), "ran 1 bash command");
+	assert.equal(plain(first.render(WIDTH))[1]!.trimStart(), "ran 1 Bash command");
 	assert.equal(mode.chatContainer.children.length, 3, "两个请求各一行摘要，用户消息在中间");
 	assert.equal(
 		plain(summariesOf(mode)[1]!.render(WIDTH))[1]!.trimStart(),
-		"running 1 bash command",
+		"running 1 Bash command",
 	);
 
 	finish(running);
@@ -1392,7 +1437,7 @@ check("多个摘要并存时，执行中行收进自己那一行摘要", () => {
 	const summaries = summariesOf(mode);
 	assert.equal(summaries.length, 2, "两个请求各一行摘要");
 	assert.equal(summaries[0], first, "前一个区间未变化，实例复用");
-	assert.equal(plain(summaries[1]!.render(WIDTH))[1]!.trimStart(), "ran 1 bash command");
+	assert.equal(plain(summaries[1]!.render(WIDTH))[1]!.trimStart(), "ran 1 Bash command");
 	assert.equal(mode.chatContainer.children.at(-1), summaries[1], "后一个区间收成一行");
 });
 
@@ -1415,7 +1460,7 @@ check("工具结束后并入同一行摘要", () => {
 	const summaries = summariesOf(mode);
 	assert.equal(summaries.length, 1);
 	assert.equal(mode.chatContainer.children.length, 1);
-	assert.equal(plain(summaries[0]!.render(WIDTH))[1]!.trimStart(), "ran 3 bash commands");
+	assert.equal(plain(summaries[0]!.render(WIDTH))[1]!.trimStart(), "ran 3 Bash commands");
 });
 
 check("请求中间的正文把区间分段，每段各一行摘要", () => {
@@ -1440,10 +1485,10 @@ check("请求中间的正文把区间分段，每段各一行摘要", () => {
 
 	const summaries = summariesOf(mode);
 	assert.equal(summaries.length, 2, "正文之后的调用另起一行摘要");
-	assert.equal(plain(summaries[0]!.render(WIDTH))[1]!.trimStart(), "ran 4 bash commands");
+	assert.equal(plain(summaries[0]!.render(WIDTH))[1]!.trimStart(), "ran 4 Bash commands");
 	assert.equal(
 		plain(summaries[1]!.render(WIDTH))[1]!.trimStart(),
-		"ran 4 bash commands",
+		"ran 4 Bash commands",
 		"正文之后的两段静默轮次仍合入同一行",
 	);
 	assert.deepEqual(mode.chatContainer.children, [summaries[0], answer, summaries[1]], "正文留在两行摘要之间");
@@ -1468,8 +1513,8 @@ check("正文之后的调用另起摘要，正文的耗时只计入下面那一�
 	groupSilentTurns(mode, { thoughtMsFor: (item) => (item === text ? 2000 : undefined) });
 
 	const [before, after] = summariesOf(mode);
-	assert.equal(plain(before!.render(WIDTH))[1]!.trimStart(), "ran 2 bash commands");
-	assert.equal(plain(after!.render(WIDTH))[1]!.trimStart(), "Thought for 2s, ran 2 bash commands");
+	assert.equal(plain(before!.render(WIDTH))[1]!.trimStart(), "ran 2 Bash commands");
+	assert.equal(plain(after!.render(WIDTH))[1]!.trimStart(), "Thought for 2s, ran 2 Bash commands");
 	assert.equal(plain(text.render(WIDTH)).join("\n").includes("Thought for"), false, "耗时只出现在下面那行摘要");
 });
 
@@ -1528,7 +1573,7 @@ check("报错与中断的前置消息保留自己的耗时标签", () => {
 		groupSilentTurns(mode, { thoughtMsFor: (item) => (item === failed ? 3000 : undefined) });
 
 		const summary = summariesOf(mode)[0]!;
-		assert.equal(plain(summary.render(WIDTH))[1]!.trimStart(), "ran 2 bash commands", stopReason);
+		assert.equal(plain(summary.render(WIDTH))[1]!.trimStart(), "ran 2 Bash commands", stopReason);
 		assert.ok(
 			plain(failed.render(WIDTH)).join("\n").includes("Thought for 3s"),
 			`${stopReason}: 标签应保留`,
@@ -1548,7 +1593,7 @@ check("单条工具行组成的静默轮次同样折叠", () => {
 
 	const summaries = summariesOf(mode);
 	assert.equal(summaries.length, 1);
-	assert.equal(plain(summaries[0]!.render(WIDTH))[1]!.trimStart(), "ran 2 bash commands");
+	assert.equal(plain(summaries[0]!.render(WIDTH))[1]!.trimStart(), "ran 2 Bash commands");
 });
 
 check("edit 不计入摘要行的工具段，仍逐条渲染", () => {
@@ -1565,7 +1610,7 @@ check("edit 不计入摘要行的工具段，仍逐条渲染", () => {
 
 	const summaries = summariesOf(mode);
 	assert.equal(summaries.length, 1);
-	assert.equal(plain(summaries[0]!.render(WIDTH))[1]!.trimStart(), "ran 2 bash commands");
+	assert.equal(plain(summaries[0]!.render(WIDTH))[1]!.trimStart(), "ran 2 Bash commands");
 	assert.equal(summaries[0]!.children.includes(edit), true);
 });
 
@@ -1588,7 +1633,7 @@ check("edit / write 参与区间但不被摘要行代表，收起时逐条渲染
 	assert.equal(summaries[0]!.children.includes(edit), true);
 	const lines = plain(summaries[0]!.render(WIDTH));
 	// 摘要行只统计普通调用，改动内容在下面逐条显式。
-	assert.equal(lines[1]!.trimStart(), "ran 4 bash commands");
+	assert.equal(lines[1]!.trimStart(), "ran 4 Bash commands");
 	assert.ok(
 		lines.some((line) => line.includes("path=\"a.ts\"")),
 		JSON.stringify(lines),
@@ -1605,7 +1650,7 @@ check("skill 调用不并入摘要行，技能名始终可见", () => {
 	assert.equal(summaries.length, 1);
 	const lines = plain(summaries[0]!.render(WIDTH));
 	// 摘要行只统计普通调用，技能加载在下面逐条显式。
-	assert.equal(lines[1]!.trimStart(), "ran 2 bash commands");
+	assert.equal(lines[1]!.trimStart(), "ran 2 Bash commands");
 	assert.ok(
 		lines.some((line) => line.includes('name="write"')),
 		JSON.stringify(lines),
@@ -1632,7 +1677,7 @@ check("subagent 调用不并入摘要行，子代理行始终可见", () => {
 	assert.equal(summaries.length, 1);
 	const lines = plain(summaries[0]!.render(WIDTH));
 	// 摘要行只统计普通调用，子代理的 token 与输出在下面逐条显示。
-	assert.equal(lines[1]!.trimStart(), "ran 2 bash commands");
+	assert.equal(lines[1]!.trimStart(), "ran 2 Bash commands");
 	assert.ok(
 		lines.some((line) => line.includes('agent="scout"')),
 		JSON.stringify(lines),
@@ -1659,7 +1704,7 @@ check("codemode 调用不并入摘要行，调用行始终可见", () => {
 	assert.equal(summaries.length, 1);
 	const lines = plain(summaries[0]!.render(WIDTH));
 	// 摘要行只统计普通调用，codemode 的脚本与嵌套调用在下面逐条显示。
-	assert.equal(lines[1]!.trimStart(), "ran 2 bash commands");
+	assert.equal(lines[1]!.trimStart(), "ran 2 Bash commands");
 	assert.ok(
 		lines.some((line) => line.includes('code="return 42"')),
 		JSON.stringify(lines),
@@ -1687,7 +1732,7 @@ check("执行中的 codemode 不计入摘要行，也不出现在 └ 子行中"
 	const summaries = summariesOf(mode);
 	assert.equal(summaries.length, 1);
 	const lines = plain(summaries[0]!.render(WIDTH));
-	assert.equal(lines[1]!.trimStart(), "ran 1 bash command");
+	assert.equal(lines[1]!.trimStart(), "ran 1 Bash command");
 	assert.ok(
 		!lines.some((line) => line.includes("└")),
 		JSON.stringify(lines),
@@ -1712,7 +1757,7 @@ check("pi-web-access 的四个工具不并入摘要行，调用行始终可见",
 		assert.equal(summaries.length, 1, name);
 		const lines = plain(summaries[0]!.render(WIDTH));
 		// 摘要行只统计普通调用，搜索、核查与抓取在下面逐条显示。
-		assert.equal(lines[1]!.trimStart(), "ran 2 bash commands", name);
+		assert.equal(lines[1]!.trimStart(), "ran 2 Bash commands", name);
 		assert.ok(
 			lines.some((line) => line.includes('query="rust async programming"')),
 			`${name}: ${JSON.stringify(lines)}`,
@@ -1761,7 +1806,7 @@ check("重复折叠复用实例并保留展开状态", () => {
 	const second = summariesOf(mode)[0]!;
 	assert.notEqual(second, first);
 	assert.equal(second.expanded, true);
-	assert.ok(plain(second.render(WIDTH))[1]!.includes("6 bash commands"));
+	assert.ok(plain(second.render(WIDTH))[1]!.includes("6 Bash commands"));
 });
 
 check("Ctrl+O 的展开态传递到多轮摘要内的工具行", () => {
@@ -1788,7 +1833,7 @@ check("思考结束后隐藏思考标签显示实际耗时", () => {
 	assert.equal(thoughtLabel(1500).endsWith("Thought for 2s"), true, thoughtLabel(1500));
 	assert.equal(thoughtLabel(200).endsWith("Thought for 1s"), true, thoughtLabel(200));
 	assert.ok(thoughtLabel(1500).startsWith("\x1b[0m"), "需重置 pi 的斜体包裹");
-	assert.equal(describeRun(["bash", "bash"], 1500), "Thought for 2s, ran 2 bash commands");
+	assert.equal(describeRun(["bash", "bash"], 1500), "Thought for 2s, ran 2 Bash commands");
 
 	const assistant = assistantRow({ thinking: "想一想" });
 	assert.ok(plain(assistant.render(WIDTH)).join("\n").includes("Thinking..."), "初始为占位标签");
@@ -1919,7 +1964,7 @@ check("正文之后的调用另起一行摘要，耗时按段累加", () => {
 	const summary = summariesOf(mode)[0]!;
 	assert.deepEqual(mode.chatContainer.children, [first, summary, second], "正文把两行摘要分开");
 	// 第一段摘要累加区间前那条回复与区间内静默轮次的耗时。
-	assert.equal(plain(summary.render(WIDTH))[1]!.trimStart(), "Thought for 3s, ran 2 bash commands");
+	assert.equal(plain(summary.render(WIDTH))[1]!.trimStart(), "Thought for 3s, ran 2 Bash commands");
 	assert.equal(plain(first.render(WIDTH)).join("\n").includes("Thought for"), false, "耗时已在摘要行");
 	// 收尾回复的耗时由 `finishMessage` 交给上方摘要；这里直接重扫，标签留在自己身上。
 	assert.ok(plain(second.render(WIDTH)).join("\n").includes("Thought for 1s"));
@@ -1990,7 +2035,7 @@ check("重复安装接管仍成功且不叠加处理", () => {
 	refreshToolRuns(mode);
 
 	assert.equal(mode.chatContainer.children.length, 1);
-	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "ran 2 bash commands");
+	assert.equal(plain(summariesOf(mode)[0]!.render(WIDTH))[1]!.trimStart(), "ran 2 Bash commands");
 });
 
 const ORIGINAL_HANDLE_EVENT_KEY = Symbol.for("pi-toolkit.tool-run-groups.handle-event");
@@ -2088,7 +2133,7 @@ check("工具一出现就收成一行：流式与执行开始", async () => {
 	assert.equal(mode.chatContainer.children.length, 1, "两个调用也只占一行摘要");
 	assert.equal(
 		plain(summaries[0]!.render(WIDTH))[1]!.trimStart(),
-		"running 2 bash commands",
+		"running 2 Bash commands",
 	);
 
 	// 场景 2：`tool_execution_start` 直接出现，同样立刻收成一行。
@@ -2102,7 +2147,7 @@ check("工具一出现就收成一行：流式与执行开始", async () => {
 	const startedSummaries = summariesOf(started);
 	assert.equal(startedSummaries.length, 1);
 	assert.equal(started.chatContainer.children.length, 1, "执行中也只有一行摘要");
-	assert.equal(plain(startedSummaries[0]!.render(WIDTH))[1]!.trimStart(), "running 1 bash command");
+	assert.equal(plain(startedSummaries[0]!.render(WIDTH))[1]!.trimStart(), "running 1 Bash command");
 });
 
 check("事件流里正文一到就重扫，把消息从摘要里拆出来", async () => {
@@ -2201,7 +2246,7 @@ check("流式期间就被收进摘要的静默轮次，耗时仍计入摘要行"
 	assert.ok(mode.chatContainer.children[0] instanceof ToolRunSummary);
 	assert.equal(
 		plain(mode.chatContainer.children[0]!.render(WIDTH))[1]!.trimStart(),
-		"Thought for 1s, ran 1 bash command",
+		"Thought for 1s, ran 1 Bash command",
 		"耗时记在那条已经收进摘要的消息上，摘要行才拿得到",
 	);
 });

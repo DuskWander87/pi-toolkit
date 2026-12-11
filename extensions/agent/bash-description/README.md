@@ -1,6 +1,6 @@
 # bash-description
 
-给 `bash` 加一个可选的 `description` 参数：模型在调用前用一句话写清这条命令要做什么。`tool-run-groups` 拿它当「当前正在进行的任务」显示，替代 `running 8 bash commands` 这类计数文案。
+给 `bash` 加一个可选的 `description` 参数：模型在调用前用一句话写清这条命令要做什么。`tool-run-groups` 拿它当「当前正在进行的任务」显示，替代 `running 8 Bash commands` 这类计数文案。
 
 同名覆盖内置 `bash`，执行仍由 Pi 自己的 `createBashToolDefinition` 提供，这里只换参数表并补一条提示词。
 
@@ -15,10 +15,10 @@
 
   执行中
     Thought for 4s, running 搜索源码中的 TODO 标记
-    └ bash command="rg -n TODO src"
+    └ Bash rg -n TODO src
 
   结束后（回到计数，失败照旧标红）
-    Thought for 27s, ran 1 read call, 8 bash commands
+    Thought for 27s, ran 1 Read call, 8 Bash commands
 ```
 
 描述由模型写在工具参数里，参数描述要求它跟随用户正在使用的语言：中文提问写中文，英文提问写英文。只有持续达到 1.5 秒、且是唯一一条正在执行的调用时才用描述。短命令会把摘要行逐句重写，多条并发时描述只能代表其中一条，这两种情况用计数文案更准。

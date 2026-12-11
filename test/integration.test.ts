@@ -215,7 +215,7 @@ check("正文与摘要行按发生顺序排列，正文之前的思考由摘要�
 
 	const lines = plain(chat.render(WIDTH));
 	const collapsed = lines.join("\n");
-	const summaryY = lines.findIndex((line) => line.includes("Thought for 3s, ran 2 bash commands"));
+	const summaryY = lines.findIndex((line) => line.includes("Thought for 3s, ran 2 Bash commands"));
 	assert.ok(collapsed.includes("先看看当前的失败用例。"), collapsed);
 	assert.ok(summaryY > 0, collapsed);
 	// 正文之前的思考已计入摘要行，不再展开；收尾回复只走分组、留在摘要之外，思考按 Pi 的设置显示。
@@ -389,7 +389,7 @@ check("codemode 在三扩展同时安装时逐条紧凑显示，不进摘要且�
 
 	const collapsed = bodyLines(chat.render(WIDTH));
 	assert.equal(collapsed.length, 2, JSON.stringify(plain(collapsed)));
-	assert.equal(plain(collapsed)[0]!.trimEnd(), "  ran 1 bash command");
+	assert.equal(plain(collapsed)[0]!.trimEnd(), "  ran 1 Bash command");
 	assert.equal(plain(collapsed)[1]!.trimEnd(), "● CodeMode find, read · 0.2s");
 	assert.equal(bgOf(collapsed[1]!), undefined, "收起态 codemode 不应铺底色");
 
